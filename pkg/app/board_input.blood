@@ -118,6 +118,7 @@ fn BoardView.on_pointer_moved(mut v: BoardView, mut ui: render.Ui, at: model.Poi
     }
     if v.minimap_drag { return v.center_on_minimap(at) }
     if v.hud_press { return }
+    if v.modifiers.alt && v.it.starts_moving_cards(at) && !v.drag_off_copies() { return }
     let before = v.before()
     let camera = v.it.camera
     let hovered = v.it.hovered_card.clone()
@@ -155,12 +156,14 @@ fn BoardView.on_pointer_pressed(mut v: BoardView, mut ui: render.Ui, at: model.P
 fn BoardView.pointer_down(mut v: BoardView, mut ui: render.Ui, at: model.Point) needs { AppServices } {
     let before = v.before()
     let cmds = v.it.on_pointer_down(at, mut v.board, mut v.history)
+    v.copy_files.clear()
     v.follow(mut ui, cmds, before)
 }
 
 fn BoardView.pointer_up(mut v: BoardView, mut ui: render.Ui, at: model.Point) needs { AppServices } {
     let before = v.before()
     let cmds = v.it.on_pointer_up(at, mut v.board, mut v.history)
+    v.copy_files.clear()
     v.follow(mut ui, cmds, before)
 }
 
@@ -316,19 +319,23 @@ fn BoardView.on_key(mut v: BoardView, mut ui: render.Ui, event: mac.KeyEvent) ne
         return
     }
     if !pressed || key.is_empty() || (key == "Escape" && v.close_menus()) { return }
-    // Held down, Cmd+V pastes once.
-    if event.repeat && held.meta && key == "v" { return }
+    // Held down, they paste, copy, cut or duplicate once.
+    if event.repeat && held.meta && (key == "v" || key == "c" || key == "x" || key == "d") { return }
     v.on_shortcut(mut ui, key, held.meta, held.shift, held.alt)
 }
 
 fn BoardView.on_shortcut(mut v: BoardView, mut ui: render.Ui, key: str, primary: bool, shift: bool, alt: bool) needs { AppServices } {
-    if primary && key == "v" && !shift && !alt && !v.is_typing() { return v.paste(mut ui) }
+    let copies = v.it.is_dragging_copies()
+    // Until they are let go, copies can only be given up.
+    if copies && key != "Escape" { return }
+    if primary && !alt && !v.is_typing() && v.on_card_key(mut ui, key, shift) { return }
     let undo = primary && key == "z" && !shift
     let redo = primary && ((key == "z" && shift) || key == "y")
     let jump = (undo || redo) && v.it.active_artboard_id.is_none()
     if jump && v.step_last(mut ui, undo) { return }
     let before = v.before()
     let cmds = v.it.on_shortcut(key, primary, shift, alt, mut v.board, viewport(), mut v.history)
+    if copies { v.drop_copies() }
     // An undo is not a step of its own.
     if jump { v.execute(mut ui, cmds, Before {}) } else { v.follow(mut ui, cmds, before) }
 }

@@ -123,6 +123,8 @@ pub struct BoardView {
     hud_press: bool = false
     minimap_drag: bool = false
     middle_pan: bool = false
+    /// Files that were written for the copies that are being dragged.
+    copy_files: Vec<str> = []
     last_frame_ns: u64 = 0
     fps: f32 = 0.0
     stats: FrameStats
