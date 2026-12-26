@@ -101,6 +101,6 @@ pub enum Event {
     FilesDropped { x: f64, y: f64, paths: Vec<str> },
     /// The Dock icon was clicked while the app was running.
     Reopen { has_visible_windows: bool },
-    /// The panel `token` closed. `path` is `None` when it was cancelled.
+    /// The panel `token` closed. `path` is `None` when it was cancelled, and empty when the system had none to show.
     DialogClosed { token: u64, path: Option<str> },
 }
