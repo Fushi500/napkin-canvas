@@ -1,16 +1,35 @@
 /// What an open board shares with the tasks that work for it, and those tasks.
 namespace app
 
+/// What makes images away from the thread that draws, for every open board.
+pub struct Workers {
+    /// Paints artboards.
+    pub raster: render.RasterPool
+    /// Reads picture files and pages.
+    pub photos: PhotoPool
+}
+pub fn Workers.new() -> Workers { Workers { raster: render.RasterPool.new(), photos: PhotoPool.new() } }
+pub fn Workers.has_results(w: Workers) -> bool { w.raster.has_results() || w.photos.has_results() }
+pub fn Workers.close(w: Workers) {
+    w.raster.close()
+    w.photos.close()
+}
+/// Once all that work for them have returned.
+pub fn Workers.release(move w: Workers) needs { mac.Metal, sk.Lib } {
+    let Workers { raster, photos } = move w
+    raster.release()
+    photos.release()
+}
+
 /// Counted handles, one set for the board view and one for its task.
 pub struct Links {
     pub saver: std.sync.Shared<Saver>
-    /// Paints artboard textures away from the thread that draws, for every open board.
-    pub pool: std.sync.Shared<render.RasterPool>
+    pub pool: std.sync.Shared<Workers>
     /// What the server had to say, for the main thread.
     pub heard: std.sync.Shared<std.sync.Channel<server.SequencedEvent>>
 }
 
-pub fn Links.new(pool: std.sync.Shared<render.RasterPool>) -> Links {
+pub fn Links.new(pool: std.sync.Shared<Workers>) -> Links {
     Links {
         saver: std.sync.Shared.new(Saver.new()), pool: pool.share(),
         heard: std.sync.Shared.new(std.sync.Channel.unbounded<server.SequencedEvent>()),
@@ -41,17 +60,26 @@ priv fn save_edits(l: Links, state: server.AppState, project: str, workspace: st
     std.sync.Shared.with(l.saver, { s => s.run(state, project, workspace, home, || mac.wake()) })
 }
 
-/// Paints on as many tasks as are worth it, this one among them, until the pool is closed.
-priv fn paint_artboards(pool: std.sync.Shared<render.RasterPool>) needs { mac.Metal, mac.Waker, sk.Lib, std.os.Libc, std.tasks.Tasks } {
+/// Paints and reads on as many tasks each as are worth it, this one among them, until the pool is closed.
+priv fn make_images(pool: std.sync.Shared<Workers>)
+    needs { mac.ImageIo, mac.Metal, mac.Waker, sk.Lib, std.os.Libc, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
+{
     scope {
         let others = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 1..render.raster_threads(std.os.cpu_count()) { others.push_linear(fork { paint_until_closed(pool) }) }
+        for i in 0..render.raster_threads(std.os.cpu_count()) {
+            if i > 0 { others.push_linear(fork { paint_until_closed(pool) }) }
+            others.push_linear(fork { read_until_closed(pool) })
+        }
         paint_until_closed(pool)
         Vec.drain_with(move others, { move t => std.tasks.Task.join_ok(move t) })
     }
 }
 
-priv fn paint_until_closed(pool: std.sync.Shared<render.RasterPool>) needs { mac.Metal, mac.Waker, sk.Lib } { std.sync.Shared.with(pool, { p => p.work(|| mac.wake()) }) }
+priv fn paint_until_closed(pool: std.sync.Shared<Workers>) needs { mac.Metal, mac.Waker, sk.Lib } { std.sync.Shared.with(pool, { p => p.raster.work(|| mac.wake()) }) }
+
+priv fn read_until_closed(pool: std.sync.Shared<Workers>) needs { mac.ImageIo, mac.Metal, mac.Waker, sk.Lib, std.sys.Clock, std.sys.Fs } {
+    std.sync.Shared.with(pool, { p => p.photos.work(|| mac.wake()) })
+}
 
 /// Passes on the project's live events until one is heard after `heard` is closed. Missed events are
 /// made up for with the board and the agents as they are now.

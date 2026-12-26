@@ -78,8 +78,8 @@ The README is for people who do not know the project: keep it short and put refe
    A patch that reformats anything else in the file is a bug; the `src` tests check for
    one-line diffs. Do not loosen them.
 3. **Files on disk are the source of truth.** The app writes three things into a board's folder:
-   `.canvas-data/` (board layout, cached fonts), edits the person or an agent made to an artboard,
-   and a PDF someone exported. Previews and the boards list go in `~/.napkin` (`NAPKIN_HOME` moves it).
+   `.canvas-data/` (board layout, cached fonts, previews of cards), edits the person or an agent made to an artboard,
+   and a PDF someone exported. The home screen's pictures and the boards list go in `~/.napkin` (`NAPKIN_HOME` moves it).
 4. **Artboards are rendered, never executed.** No JavaScript runs and `http(s)` URLs are refused
    during render. Both are deliberate: do not add a script engine or a network fetch to the render path.
 5. **The specifications are the design, Chrome is the judge.** Where a specification leaves room, do what Chrome does, and check it with
@@ -102,6 +102,7 @@ The README is for people who do not know the project: keep it short and put refe
 | `tools/pdf_pages.py`, `tools/pdfcmp.swift` | PDFs against our own pictures in MuPDF and poppler, and two PDFs against each other as macOS draws them |
 | `tools/window_parity.py` | Drives the window through a session, and that of another build beside it |
 | `tools/tabs_window.py` | The tabs in a real window: keys, dragging, restarts, agents, memory, idle, pictures. Its head has the line that runs it on one of GitHub's Macs |
+| `tools/perf_images.py` | A board of 300 or 1,000 pictures in a real window, or in those of two builds: opening, frame times, memory, idle. Its head has the line that runs it on one of GitHub's Macs |
 | `tools/quiet_window.py` | Whether test windows can stay behind the others on this Mac |
 | `tools/idle.py`, `scripts/probe_zoom.py` | What the program costs while nothing happens, and slow frames while zooming |
 | `scripts/stop_test.sh`, `scripts/few_threads_test.sh` | The server ends in order, and answers on a single core. CI runs both |

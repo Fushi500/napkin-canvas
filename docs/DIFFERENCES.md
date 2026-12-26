@@ -22,7 +22,9 @@ at the first try and the last one after a repair, so that all 60 are right now, 
 **Pictures**
 
 - PNG, JPEG, WebP, GIF, BMP, ICO and SVG are drawn. **AVIF is not**, and neither are HEIC, TIFF and JPEG XL. A `<picture>` or `image-set()` that offers
-  another format falls back to it. (An image card placed on the board, not in a page, does show AVIF in the Web UI, where the browser draws it.)
+  another format falls back to it. This is so for every picture in a page, on a Mac as on Linux.
+- An image card, which lies on the board and not in a page, can show more. In the Mac app it also shows HEIC, AVIF and TIFF, which Apple's ImageIO reads.
+  In the Web UI the browser draws it, so which of them show there depends on the browser.
 
 **SVG, all rare**
 
