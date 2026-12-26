@@ -100,6 +100,10 @@ pub struct BenchArgs {
     json: bool
 }
 
+pub struct UpdateArgs {
+    check: bool
+}
+
 pub enum Request {
     Open(OpenArgs)
     Serve(ServeArgs)
@@ -111,6 +115,7 @@ pub enum Request {
     Patch(PatchArgs)
     Api(ApiArgs)
     Bench(BenchArgs)
+    Update(UpdateArgs)
 }
 
 fn text(m: Matches, id: str) -> str { m.value(id) ?? "" }
@@ -216,6 +221,7 @@ fn request(name: str, m: Matches) -> Request {
             token: m.value("token"),
             fields: m.flag("fields"),
         })
+        "update" => .Update(UpdateArgs { check: m.flag("check") })
         _ => .Bench(BenchArgs {
             deck: text(m, "deck"),
             slides: whole(m, "slides") ?? 20,
