@@ -41,3 +41,13 @@ test "another board opens in its own window on a free port" {
         assert std.text.join(other.args, "|") == "open|/work/pitch deck|--port|0|--project|draft|--data-dir|/data/pitch|--dark"
     }
 }
+
+test "the new version opens once this one has ended, with its tabs and whatever its folder is called" {
+    let odd = "/Apps/$$(touch x); \"y\" 'z'/Napkin Canvas.app"
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h"), ("NAPKIN_HOME", "/h/a b"), ("NAPKIN_TOKEN", "secret"), ("PATH", "/bin")])?) } {
+        let command = reopen_command(4321, odd)
+        assert command.program == "/bin/sh" && command.args[0] == "-c"
+        assert command.args[1] == "pid=$$1; shift; while kill -0 \"$$pid\" 2>/dev/null; do sleep 0.1; done; open -n \"$$@\""
+        assert std.text.join(command.args.slice(2, command.args.len()), "|") == "_|4321|--env|HOME=/h|--env|NAPKIN_HOME=/h/a b|$odd"
+    }
+}

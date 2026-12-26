@@ -1,4 +1,5 @@
-/// Programs that the app starts beside itself: the Finder, and windows of their own for boards.
+/// Programs that the app starts beside itself: the Finder, windows of their own for boards, and the app
+/// again after an update.
 namespace app
 
 /// The command that opens `board` in a window of its own, run from the program `exe`.
@@ -29,6 +30,30 @@ priv fn reveal_command(folder: str) -> std.sys.Command {
     let cmd = std.sys.command("open")
     std.sys.arg(mut cmd, "-R")
     std.sys.arg(mut cmd, folder)
+    cmd
+}
+
+/// What the app reads from the environment, but for what only its server on a network needs.
+priv const KEPT_VARIABLES: [str; 10] = [
+    "HOME", "NAPKIN_HOME", "NAPKIN_LOG", "NAPKIN_GPU", "NAPKIN_NO_UPDATE_CHECK", "NAPKIN_DOWNLOAD", "NAPKIN_APP_DIR", "NAPKIN_BIN_DIR", "NAPKIN_QA_SOCK",
+    "NAPKIN_QA_QUIET",
+]
+
+/// The command that opens the app at `app` once the process `pid` has ended. The shell gets everything as
+/// arguments, so nothing in a path is read as a command.
+///
+/// `-n`: another window that is still open is a process of its own, and `open` would only bring that one
+/// to the front. `--env`: `open` passes nothing on by itself, and the tabs would be looked for elsewhere.
+priv fn reopen_command(pid: u32, app: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "pid=$$1; shift; while kill -0 \"$$pid\" 2>/dev/null; do sleep 0.1; done; open -n \"$$@\"", "_", "$pid"] { std.sys.arg(mut cmd, a) }
+    for name in KEPT_VARIABLES {
+        if std.sys.Env.var(name) is .Some(value) {
+            std.sys.arg(mut cmd, "--env")
+            std.sys.arg(mut cmd, "$name=$value")
+        }
+    }
+    std.sys.arg(mut cmd, app)
     cmd
 }
 
