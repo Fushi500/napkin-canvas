@@ -221,6 +221,7 @@ fn BoardView.on_hud_click(mut v: BoardView, mut ui: render.Ui, id: str, at: mode
     if id == render.HUD_PDF_MODE_LOSSLESS { return v.export_pdf(.Lossless) }
     if id == render.HUD_PDF_MODE_SHARE { return v.export_pdf(.Share) }
 
+    if id == render.HUD_UPDATE { v.wants_update = true }
     if id == render.HUD_THEME_TOGGLE { return v.execute(mut ui, [.ToggleTheme], Before {}) }
     if id == render.HUD_ZOOM_OUT { v.it.zoom_by(1.0 / KEY_ZOOM_STEP, size) }
     if id == render.HUD_ZOOM_IN { v.it.zoom_by(KEY_ZOOM_STEP, size) }

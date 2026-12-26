@@ -9,6 +9,8 @@ namespace render
 
 pub const HOME_NEW: str = "home:new"
 pub const HOME_OPEN_FOLDER: str = "home:open-folder"
+/// The pill that offers a newer version of the app.
+pub const HOME_UPDATE: str = "home:update"
 /// Opens the example deck (first run).
 pub const HOME_EXAMPLE: str = "home:example"
 pub const HOME_FILTER: str = "home:filter"
@@ -103,6 +105,8 @@ pub struct HomeView {
     /// The connect commands, one per agent.
     pub connect: [HomeConnect]
     pub toast: Option<view str> = .None
+    /// What the pill of an update says, when there is one.
+    pub update: Option<view str> = .None
 }
 
 /// Where the cards are, or the lines of the picker, for a window size and a number of boards.
@@ -274,7 +278,7 @@ priv fn draw_home_header(h: Home, mut c: gfx.Canvas, mut ui: Ui, mut out: Vec<Hu
     let cy: f32 = 42.0
     let top: f32 = cy - BUTTON_H / 2.0
 
-    // Right to left: make, open, theme, filter.
+    // Right to left: make, open, theme, update, filter.
     let x: f32 = x0 + w
     if h.v.any_boards {
         let new_w: f32 = button_width(mut ui, "New board…")
@@ -298,6 +302,7 @@ priv fn draw_home_header(h: Home, mut c: gfx.Canvas, mut ui: Ui, mut out: Vec<Hu
     // Left: the mark.
     draw_logo(mut c, theme, x0, cy - 12.0, 24.0)
     let left: f32 = x0 + 24.0 + 12.0
+    if h.v.update is .Some(label) { x = draw_update_pill(mut c, mut ui, theme, label, HOME_UPDATE, left, x, cy, mut out) }
     if x - left > 120.0 {
         let title: sk.Font = ui_font(ui, 20.0, .Bold)
         home_text(h, mut c, mut ui, "Boards", left, cy, title, theme.text)

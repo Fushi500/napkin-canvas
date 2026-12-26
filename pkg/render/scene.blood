@@ -187,6 +187,8 @@ pub struct SceneState {
     pub broken_images: Option<view Set<str>> = .None
     pub fps: f32 = 0.0
     pub status_toast: Option<view str> = .None
+    /// What the pill of an update says, when there is one.
+    pub update: Option<view str> = .None
     /// True while the person is panning, zooming or flinging the camera. Prefers blitting cached
     /// textures and skips huge off-screen card blurs; once the camera settles the picture is drawn
     /// at full sharpness.

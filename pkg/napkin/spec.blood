@@ -298,6 +298,12 @@ fn bench_command() -> Command {
     ])
 }
 
+fn update_command() -> Command {
+    command("update", "UpdateArgs", "Update the app to the newest release", [
+        flag("check", "Only say whether there is a newer version"),
+    ])
+}
+
 fn help_command() -> Command {
     let names = positional("command", "COMMAND", "Print help for the subcommand(s)", .Text, false)
     Command {
@@ -329,6 +335,7 @@ pub fn program() -> Command {
             patch_command(),
             api_command(),
             bench_command(),
+            update_command(),
             help_command(),
         ],
         ..root

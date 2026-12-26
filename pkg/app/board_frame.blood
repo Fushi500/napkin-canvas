@@ -254,7 +254,8 @@ priv fn part_on_screen(r: model.Rect, seen: model.Rect, page: [u32; 2]) -> sk.Re
     sk.Rect { x: left.to_f32(), y: top.to_f32(), w: (right - left).to_f32(), h: (bottom - top).to_f32() }
 }
 
-pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui) -> Vec<render.HudHitTarget> needs { mac.Sys, sk.Lib } {
+/// `update` is what the pill of the update says, or empty.
+pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui, update: str) -> Vec<render.HudHitTarget> needs { mac.Sys, sk.Lib } {
     let images: Map<str, render.Blit> = Map.new()
     let details: Map<str, render.ArtboardDetail> = Map.new()
     let sharp: Map<str, render.SharpImage> = Map.new()
@@ -314,6 +315,7 @@ pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui) -> Ve
         broken_images: .Some(v.gallery.broken),
         fps: v.fps,
         status_toast: if status.is_empty() { .None } else { .Some(status) },
+        update: if update.is_empty() { .None } else { .Some(update) },
         fast_camera: v.stats.fast_camera,
         pdf_menu_open: v.pdf_menu,
         pdf_selected_only: v.pdf_selected_only,

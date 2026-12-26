@@ -43,6 +43,13 @@ pub struct Screens {
     to_tend: std.sync.Sink<Duty>
     /// Makes the images of every board.
     pool: std.sync.Shared<Workers>
+    updater: std.sync.Shared<Updater>
+    /// The version there is to update to.
+    newer: Option<str> = .None
+    /// The person asked for it, and it is on its way.
+    updating: bool = false
+    /// The app to open once this one has ended: its new version.
+    reopen: Option<str> = .None
     /// Numbers given to board views so far.
     serials: u64 = 0
     /// Boards opened since `served` was last told.
@@ -180,9 +187,13 @@ priv fn run_window(config: HomeConfig, move frames: Frames, move first: Option<R
     let servers = std.sync.Channel.unbounded<std.sync.Shared<server.Boards>>()
     let duties = std.sync.Channel.unbounded<Duty>()
     let qa = Qa.new(std.sys.Env.var("NAPKIN_QA_SOCK") ?? "")
+    let running = running_app()
+    let updater = std.sync.Shared.new(Updater.new(running))
+    if checks_at_start(running, std.os.target() is .MacOs) { std.sync.Shared.with(updater, { u => u.check_quietly() }) }
     let screens = Screens {
         frames: move frames, ui: render.Ui.new(), home: Home.new(list, loader.share(), connect_to(config.port), config.theme ?? system),
-        host: config.host.clone(), port: config.port, to_serve: servers.sink(), to_tend: duties.sink(), pool: pool.share(), began_ns: mac.now_ns(),
+        host: config.host.clone(), port: config.port, to_serve: servers.sink(), to_tend: duties.sink(), pool: pool.share(),
+        updater: updater.share(), began_ns: mac.now_ns(),
     }
     // A window that takes any port was opened beside another one.
     if config.port != 0 && list is .Some(known) { screens.hold_tabs(model.TabList.beside(known)) }
@@ -196,7 +207,7 @@ priv fn run_window(config: HomeConfig, move frames: Frames, move first: Option<R
     if made is .Some(state) {
         begin(state, move first)
         mac.set_live_handler(LiveResize.handler(), state)
-        run_tasks(state, qa, loader, previews, servers, duties, pool, served)
+        run_tasks(state, qa, loader, previews, servers, duties, pool, updater, served)
         std.hot.box_into_inner<Screens>(state).free()
     } else {
         drop_ready(move first)
@@ -206,13 +217,14 @@ priv fn run_window(config: HomeConfig, move frames: Frames, move first: Option<R
     std.sync.Channel.close_drain(move duties) { move duty => duty.release() }
     std.sync.Shared.release_with(move pool, { move p => p.release() })
     std.sync.Shared.release_with(move loader, { move l => l.release() })
+    std.sync.Shared.release_with(move updater, { move u => u.release() })
     if made is .None { fail AppError.Window("out of memory") }
 }
 
 /// Handles events until the app has to end, with the tasks that work beside the main thread.
 priv fn run_tasks(
     state: u64, qa: Qa, loader: std.sync.Shared<Loader>, previews: Option<Previews>, servers: std.sync.Channel<std.sync.Shared<server.Boards>>,
-    duties: std.sync.Channel<Duty>, pool: std.sync.Shared<Workers>, served: |BoardServed| -> (),
+    duties: std.sync.Channel<Duty>, pool: std.sync.Shared<Workers>, updater: std.sync.Shared<Updater>, served: |BoardServed| -> (),
 ) needs { AppHost } {
     scope {
         let loading = fork { load_boards(loader, previews) }
@@ -220,16 +232,19 @@ priv fn run_tasks(
         let serving = fork { serve_boards(servers) }
         let tending = fork { tend_boards(duties) }
         let painting = fork { make_images(pool) }
+        let updating = fork { run_updates(updater) }
         pump(state, qa, served)
         end(state)
         std.sync.Shared.with(pool, { p => p.close() })
         std.sync.Shared.with(loader, { l => l.close() })
+        std.sync.Shared.with(updater, { u => u.close() })
         qa.close()
         loading.join_ok()
         listening.join_ok()
         serving.join_ok()
         tending.join_ok()
         painting.join_ok()
+        updating.join_ok()
     }
 }
 
@@ -264,6 +279,7 @@ priv fn end(state: u64) needs { AppServices } {
 /// Ends the boards, the server and the tasks that wait for either.
 fn Screens.end_boards(mut s: Screens) needs { AppServices } {
     s.finish()
+    s.open_again()
     if s.server.len_linear() > 0 {
         let stopper = std.sync.Shared.with(s.server[0], { b => b.stopper() })
         stopper.stop()
@@ -274,13 +290,14 @@ fn Screens.end_boards(mut s: Screens) needs { AppServices } {
 }
 
 fn Screens.free(move s: Screens) needs { gpu.Metal, sk.Lib, std.sys.Fs, std.sys.Net } {
-    let Screens { frames, ui, home, tabs, server, to_serve, to_tend, pool, holds, .. } = move s
+    let Screens { frames, ui, home, tabs, server, to_serve, to_tend, pool, updater, holds, .. } = move s
     Vec.drain_with(move holds, { move file => std.sys.Fs.close_quiet(move file) })
     Vec.drain_with(move tabs, { move t => t.free() })
     Vec.drain_with(move server, { move boards => release_server(move boards) })
     std.sync.Sink.release(move to_serve)
     std.sync.Sink.release(move to_tend)
     std.sync.Shared.release_with(move pool, { move p => p.release() })
+    std.sync.Shared.release_with(move updater, { move u => u.release() })
     home.free()
     ui.free()
     frames.free()
@@ -345,6 +362,7 @@ fn Screens.on_event(mut s: Screens, event: mac.Event, qa: Qa) -> bool needs { Ap
         .CloseRequested | .QuitRequested => return true
         .RedrawRequested => s.redraw()
         .OpenFiles(paths) => s.open_from_system(paths)
+        .CheckForUpdates => s.check_for_updates()
         .PointerMoved { x, y } => s.on_pointer_moved(model.Point.new(x, y))
         .PointerLeft { .. } => {
             s.on_strip = false
@@ -394,13 +412,17 @@ fn Screens.on_wake(mut s: Screens, qa: Qa) -> bool needs { AppServices } {
         let _ = qa.answers.send(s.on_qa(command))
     }
     s.follow_up()
-    false
+    s.hear_updates()
 }
 
-/// Does what the row of tabs and the home screen asked for.
+/// Does what the row of tabs, the board and the home screen asked for.
 fn Screens.follow_up(mut s: Screens) needs { AppServices } {
     if s.frames.notice.take() is .Some(why) { warn("the CPU draws the window from now on: $why") }
     if s.strip.ask.take() is .Some(ask) { s.on_strip_ask(ask) }
+    if s.showing == .Board && s.tabs[s.front].view[0].wants_update {
+        s.tabs[s.front].view[0].wants_update = false
+        s.install_update()
+    }
     // Opening a board can take a moment: this frame says so.
     if s.home.request is .Some(.Open(_)) { s.redraw() }
     let .Some(request) = s.home.request.take() else { return }
@@ -409,6 +431,7 @@ fn Screens.follow_up(mut s: Screens) needs { AppServices } {
         .Open(record) => s.open_board(record, .None)
         .Back => s.go(s.front)
         .All => s.show_boards(false)
+        .Update => s.install_update()
     }
 }
 
@@ -530,8 +553,9 @@ fn Screens.draw(mut s: Screens) needs { Drawing } {
     let _ = frame.canvas.save()
     frame.canvas.clip_rect(0.0, top, w.to_f32(), h.to_f32())
     frame.canvas.translate(0.0, top)
-    let targets: Vec<render.HudHitTarget> = if board { s.tabs[s.front].view[0].paint(mut frame.canvas, mut s.ui) } else { [] }
-    if s.showing != .Board { s.home.draw(mut frame.canvas, mut s.ui) }
+    let update = s.update_label() ?? ""
+    let targets: Vec<render.HudHitTarget> = if board { s.tabs[s.front].view[0].paint(mut frame.canvas, mut s.ui, update) } else { [] }
+    if s.showing != .Board { s.home.draw(mut frame.canvas, mut s.ui, update) }
     frame.canvas.restore()
     s.strip.paint(mut frame.canvas, mut s.ui, s.theme())
     s.frames.finish(move frame, s.ui)

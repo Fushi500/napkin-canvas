@@ -66,7 +66,9 @@ You need a Mac with Apple Silicon and macOS 15 or later. Paste this line into th
 curl -fsSL https://raw.githubusercontent.com/rassul-red/napkin-canvas/main/install.sh | sh
 ```
 
-[The script](install.sh) downloads the newest release, checks that it arrived whole, puts the app into `/Applications` (or `~/Applications`, if you may not write there) and links the command `napkin` into `~/.local/bin`. Run the same line again to update.
+[The script](install.sh) downloads the newest release, checks that it arrived whole, puts the app into `/Applications` (or `~/Applications`, if you may not write there) and links the command `napkin` into `~/.local/bin`.
+
+To update, press the small **Update** button that the app shows when there is a newer version: it opens again with your tabs. **Check for Updates…** in the app menu, `napkin update` [in a terminal](docs/CLI.md#updating) and the line above work too.
 
 The app starts on the home screen, which shows your boards. On the first start you can open an example deck there.
 
@@ -210,7 +212,7 @@ Read these numbers with care:
 
 Napkin Canvas is written in [Blood](https://blood-lang.org), from the HTML parser to the PDF writer. There is no browser engine in it and no JavaScript engine. The app is one file of 14 MB.
 
-The program has about 164,000 lines in 30 packages, and 1,067 tests. Agents wrote it under my direction. From the first commit of the rewrite (`7a78315`, 23 December 2026) to the finished code (`647dc91`) it took 36 hours and 42 minutes, and fixes have followed since.
+The program has about 164,000 lines in 30 packages, and 1,087 tests. Agents wrote it under my direction. From the first commit of the rewrite (`7a78315`, 23 December 2026) to the finished code (`647dc91`) it took 36 hours and 42 minutes, and fixes have followed since.
 
 The Rust version, under the tag `rust-last`, used libraries by others for the work in this table, above all Blitz for HTML and CSS and Skia for drawing. Now our own folders in [`pkg/`](pkg) do it:
 

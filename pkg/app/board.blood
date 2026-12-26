@@ -111,6 +111,8 @@ pub struct BoardView {
     toast: Option<Toast> = .None
     pdf_menu: bool = false
     pdf_selected_only: bool = false
+    /// The pill of the update was pressed; the window installs it.
+    pub wants_update: bool = false
     pub name: str
 
     cursor: model.Point = model.Point { x: 0.0, y: 0.0 }

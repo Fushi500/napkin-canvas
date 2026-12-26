@@ -100,6 +100,30 @@ test "what is drawn matches the fixed layout and adds the rest" {
     }
 }
 
+test "the pill of an update is there only with one, beside the other controls" {
+    provide { sk.Lib, std.sys.SystemFs } {
+        let ui = Ui.new()
+        let fx = Fixture.new()
+        for theme in [Theme.DARK, Theme.LIGHT] {
+            for label in ["Update 0.5.0", "Updating…", "עדכון 0.5.0"] {
+                let state = fx.state(theme, at_camera(80.0, 120.0, 0.45), (1440.0, 900.0))
+                assert !has_target(shoot(state, mut ui).targets, HUD_UPDATE)
+                state.update = .Some(label)
+                let drawn = shoot(state, mut ui).targets
+                let pill = find_target(drawn, HUD_UPDATE)
+                assert hit_id(drawn, pill.center()) == HUD_UPDATE
+                for t in drawn { if t.id != HUD_UPDATE { assert !overlaps(t.rect, pill) } }
+                assert pill.right() <= find_target(drawn, HUD_EXPORT_PDF).x
+                // Beside the way out of an artboard there is no room for it.
+                state.viewport = (480.0, 600.0)
+                assert !has_target(shoot(state, mut ui).targets, HUD_UPDATE)
+            }
+        }
+        fx.free()
+        ui.free()
+    }
+}
+
 test "the minimap's projection goes both ways and holds the view" {
     let board = rich_board()
     let cam = at_camera(80.0, 120.0, 0.45)

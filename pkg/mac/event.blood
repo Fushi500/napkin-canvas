@@ -59,6 +59,8 @@ pub enum Event {
     CloseRequested,
     /// Quit from the menu, the Dock or `Cmd+Q`. The app exits on its own when it is ready.
     QuitRequested,
+    /// "Check for Updates…" in the application menu.
+    CheckForUpdates,
     SurfaceResized { width: u32, height: u32, scale_factor: f64 },
     ScaleFactorChanged { width: u32, height: u32, scale_factor: f64 },
     Focused(bool),

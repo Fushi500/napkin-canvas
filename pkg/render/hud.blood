@@ -19,6 +19,8 @@ pub const HUD_PDF_MODE_ORIGINAL: str = "pdf-menu:original"
 pub const HUD_PDF_MODE_LOSSLESS: str = "pdf-menu:lossless"
 pub const HUD_PDF_MODE_SHARE: str = "pdf-menu:share"
 pub const HUD_THEME_TOGGLE: str = "theme-toggle"
+/// The pill that offers a newer version of the app.
+pub const HUD_UPDATE: str = "update"
 pub const HUD_ZOOM_OUT: str = "zoom-out"
 /// The zoom percentage label; clicking it resets to 100%.
 pub const HUD_ZOOM_RESET: str = "zoom-reset"
@@ -404,11 +406,28 @@ priv fn draw_top_right(h: Hud, mut c: gfx.Canvas, mut ui: Ui, mut targets: Vec<H
     targets.push(hit(HUD_THEME_TOGGLE, h.l.theme_toggle))
     draw_button(h, mut c, mut ui, h.l.export_pdf, "PDF", .Page)
     targets.push(hit(HUD_EXPORT_PDF, h.l.export_pdf))
-    draw_agent_strip(h, mut c, mut ui, cy, mut targets)
+    let free_from: f32 = HUD_MARGIN + if h.s.active_artboard() is .Some(_) { EDIT_PILL_W + 12.0 } else { 0.0 }
+    let right: f32 = h.l.export_pdf.l - 10.0
+    if h.s.update is .Some(label) { right = draw_update_pill(mut c, mut ui, theme, label, HUD_UPDATE, free_from, right, cy, mut targets) }
+    draw_agent_strip(h, mut c, mut ui, free_from, right, cy, mut targets)
 }
 
-/// The pill that counts live agents, and their avatars overlapping to its left.
-priv fn draw_agent_strip(h: Hud, mut c: gfx.Canvas, mut ui: Ui, cy: f32, mut targets: Vec<HudHitTarget>) needs { sk.Lib } {
+/// The quiet pill that offers a newer version, up to `right`; left out where it would begin before
+/// `free_from`. Returns how far what is left of it may reach.
+priv fn draw_update_pill(mut c: gfx.Canvas, mut ui: Ui, theme: Theme, label: view str, id: str, free_from: f32, right: f32, cy: f32, mut targets: Vec<HudHitTarget>) -> f32 needs { sk.Lib } {
+    let font: sk.Font = ui_font(ui, 11.5, .Medium)
+    let w: f32 = text_width(mut ui, font, label) + 29.0
+    let pill: SkRect = SkRect.xywh(right - w, cy - 12.0, w, 24.0)
+    if pill.l < free_from { return right }
+    draw_pill(mut c, pill, theme.hud_bg, .Some(theme.hud_border))
+    c.draw_circle(pill.l + 11.0, cy, 3.5, gfx.Paint.fill(theme.accent))
+    put_text(mut c, mut ui, font, label, pill.l + 19.0, cy, theme.text)
+    targets.push(hit(id, pill))
+    pill.l - 8.0
+}
+
+/// The pill that counts live agents, up to `right`, and their avatars overlapping to its left.
+priv fn draw_agent_strip(h: Hud, mut c: gfx.Canvas, mut ui: Ui, free_from: f32, right: f32, cy: f32, mut targets: Vec<HudHitTarget>) needs { sk.Lib } {
     let theme: Theme = h.theme
     let n: u64 = h.s.agents.len()
     let busy: bool = false
@@ -418,8 +437,7 @@ priv fn draw_agent_strip(h: Hud, mut c: gfx.Canvas, mut ui: Ui, cy: f32, mut tar
     let font: sk.Font = ui_font(ui, 11.5, .Medium)
     let count_text: str = "$n live"
     let w: f32 = text_width(mut ui, font, count_text) + 26.0
-    let pill: SkRect = SkRect.xywh(h.l.export_pdf.l - 10.0 - w, cy - 12.0, w, 24.0)
-    let free_from: f32 = HUD_MARGIN + if h.s.active_artboard() is .Some(_) { EDIT_PILL_W + 12.0 } else { 0.0 }
+    let pill: SkRect = SkRect.xywh(right - w, cy - 12.0, w, 24.0)
     if pill.l < free_from { return }
     draw_pill(mut c, pill, theme.hud_bg, .Some(theme.hud_border))
     c.draw_circle(pill.l + 11.0, cy, 3.5, gfx.Paint.fill(if busy { LIVE_GREEN } else { theme.text_muted.fade(0.6) }))

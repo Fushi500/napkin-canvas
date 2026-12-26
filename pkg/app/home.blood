@@ -34,6 +34,8 @@ pub enum Request {
     Back
     /// From the picker to the home screen.
     All
+    /// Install the newer version.
+    Update
 }
 
 /// A message, and when it went up.
@@ -301,6 +303,7 @@ priv fn index_after(id: str, prefix: str) -> Option<u64> {
 fn Home.on_click(mut h: Home, mut ui: render.Ui, id: str) needs { AppServices } {
     mac.request_redraw()
     if id == render.PICKER_ALL { h.request = .Some(.All) }
+    if id == render.HOME_UPDATE { h.request = .Some(.Update) }
     if id == render.HOME_SCRIM && h.picker && h.dialog.is_none() { h.request = .Some(.Back) }
     if id == render.HOME_NEW { h.start_new_board(mut ui) }
     if id == render.HOME_OPEN_FOLDER { h.pick_folder(.BoardToOpen) }
@@ -561,16 +564,16 @@ pub fn Home.refresh_frame(mut h: Home) needs { AppServices } {
 }
 
 /// Draws a frame of what is known. Called from the live-resize handler too, which has no other
-/// services.
-pub fn Home.draw(mut h: Home, mut c: gfx.Canvas, mut ui: render.Ui) needs { Drawing } {
+/// services. `update` is what the pill of the update says, or empty.
+pub fn Home.draw(mut h: Home, mut c: gfx.Canvas, mut ui: render.Ui, update: str) needs { Drawing } {
     let hovered = h.target_at(h.cursor)
-    h.targets = h.paint(mut c, mut ui, h.wall_ms + ui.now_ms, hovered)
+    h.targets = h.paint(mut c, mut ui, h.wall_ms + ui.now_ms, hovered, update)
     // What is under the pointer may have changed with the frame.
     if h.target_at(h.cursor) != hovered { mac.request_redraw() }
     h.update_cursor()
 }
 
-priv fn Home.paint(h: Home, mut c: gfx.Canvas, mut ui: render.Ui, wall_ms: u64, hovered: Option<str>) -> Vec<render.HudHitTarget> needs { mac.Sys, sk.Lib } {
+priv fn Home.paint(h: Home, mut c: gfx.Canvas, mut ui: render.Ui, wall_ms: u64, hovered: Option<str>, update: str) -> Vec<render.HudHitTarget> needs { mac.Sys, sk.Lib } {
     let shown = h.shelf.visible()
     let opening = if h.request is .Some(.Open(record)) { record.folder.clone() } else { "" }
     let details: Vec<str> = []
@@ -600,6 +603,7 @@ priv fn Home.paint(h: Home, mut c: gfx.Canvas, mut ui: render.Ui, wall_ms: u64, 
         dialog: if h.dialog is .Some(d) { .Some(dialog_of(d, name_text)) } else { .None },
         connect: h.connect,
         toast: if h.toast is .Some(t) { .Some(t.text) } else { .None },
+        update: if update.is_empty() { .None } else { .Some(update) },
     }
     if h.picker { render.draw_picker(mut c, view, mut ui) } else { render.draw_home(mut c, view, mut ui) }
 }

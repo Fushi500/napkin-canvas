@@ -120,7 +120,7 @@ priv fn check_window(mut report: Report) needs { mac.Sys, SelfTest, std.sys.Stdi
     check(
         mut report,
         "menu",
-        menu == "|About mac demo|Services|Hide mac demo|Hide Others|Show All|Quit mac demo",
+        menu == "|About mac demo|Check for Updates…|Services|Hide mac demo|Hide Others|Show All|Quit mac demo",
         menu,
     )
 
