@@ -228,6 +228,7 @@ pub fn BoardView.rest(mut v: BoardView) needs { gpu.Metal, sk.Lib } {
     v.textures.clear()
     v.details.clear()
     v.gallery.rest()
+    v.manager.drop_idle_pictures(Set.new())
     v.manager.rest()
 }
 

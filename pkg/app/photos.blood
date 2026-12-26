@@ -15,14 +15,14 @@ priv const PAGE_VERSION: u32 = 1
 
 /// What a worker is to make.
 pub enum PhotoWork {
-    /// The tile of a picture file.
-    Tile
+    /// The tile of a picture file, with its longest side at most this many px.
+    Tile(i32)
     /// All of the picture with its longest side at this many px, for `render.ArtboardTextures.finish`.
     Whole(u32)
     /// `source` of it, in px of an image of `whole`, for `render.ArtboardDetails.finish`.
     Part { ticket: u64, source: sk.Rect, size: (i32, i32), whole: (u32, u32) }
     /// The tile of a page laid out at `viewport`, and with `picture` the page itself, to be drawn at any size.
-    Page { viewport: [u32; 2], picture: bool }
+    Page { viewport: [u32; 2], picture: bool, edge: i32 }
     /// Nothing for the screen: deletes the thumbnails that none of these is the name of.
     Tidy(Set<str>)
 }
@@ -159,10 +159,10 @@ priv fn Hand.does(mut h: Hand, p: PhotoPool, job: PhotoJob) -> PhotoDone needs {
     if job.device != 0 && h.queue == 0 { h.queue = mac.metal.new_queue(job.device) }
     let done = PhotoDone.of(job)
     let went: Result<(), NoPhoto> = match job.work {
-        .Tile => try { h.tile(p, job, mut done)? }
+        .Tile(edge) => try { h.tile(p, job, edge, mut done)? }
         .Whole(edge) => try { h.whole(p, job, edge, mut done)? }
         .Part { source, size, whole, .. } => try { h.part(p, job, source, size, whole, mut done)? }
-        .Page { viewport, picture } => try { h.page(p, job, viewport, picture, mut done)? }
+        .Page { viewport, picture, edge } => try { h.page(p, job, viewport, picture, edge, mut done)? }
         .Tidy(live) => {
             let _ = ThumbDiskCache.new(job.data_dir).prune_except(live, DEFAULT_THUMB_DISK_BYTES)
             .Ok(())
@@ -211,7 +211,8 @@ priv fn pixels_of(i: sk.Image) -> mac.DecodedImage needs { sk.Lib } {
 
 priv fn Hand.need_cache(mut h: Hand) needs { sk.Lib, std.sys.Fs } { if h.cache.is_empty() { h.cache.push(render.ArtboardCache.new()) } }
 
-priv fn Hand.tile(mut h: Hand, p: PhotoPool, job: PhotoJob, mut done: PhotoDone) needs { mac.ImageIo, sk.Lib, std.sys.Fs } fails { NoPhoto } {
+/// Whatever size the tile has, one thumbnail is kept on disk.
+priv fn Hand.tile(mut h: Hand, p: PhotoPool, job: PhotoJob, most: i32, mut done: PhotoDone) needs { mac.ImageIo, sk.Lib, std.sys.Fs } fails { NoPhoto } {
     let info = std.sys.Fs.stat(job.path) catch { e => fail NoPhoto { what: "it cannot be read ($e)" } }
     let disk = ThumbDiskCache.new(job.data_dir)
     let edge = render.ATLAS_MAX_CONTENT.to_u32()
@@ -220,7 +221,7 @@ priv fn Hand.tile(mut h: Hand, p: PhotoPool, job: PhotoJob, mut done: PhotoDone)
     if move disk.get(key) is .Some(kept) {
         done.size = (kept.orig_w, kept.orig_h)
         let (w, k) = (kept.w.to_i32(), kept.h.to_i32())
-        done.tile = render.prepare_tile(w, k, kept.into_bgra())
+        done.tile = render.prepare_tile_within(w, k, kept.into_bgra(), most)
         if done.tile.is_some() {
             let _ = p.from_disk.fetch_add(1, .SeqCst)
             return
@@ -229,16 +230,16 @@ priv fn Hand.tile(mut h: Hand, p: PhotoPool, job: PhotoJob, mut done: PhotoDone)
     let bytes = read_photo(job.path)?
     let (image, size) = h.unpack(p, job.path, bytes, edge)?
     done.size = size
-    done.tile = tile_of(disk, key, image.into_straight(), size)
+    done.tile = tile_of(disk, key, image.into_straight(), size, most)
     if done.tile.is_none() { fail NoPhoto { what: "there is no memory for it" } }
 }
 
 /// Keeps a small image on disk and makes a tile of it.
-priv fn tile_of(disk: ThumbDiskCache, key: ThumbKey, move d: mac.DecodedImage, size: (u32, u32)) -> Option<render.PreparedTile> needs { std.sys.Fs } {
+priv fn tile_of(disk: ThumbDiskCache, key: ThumbKey, move d: mac.DecodedImage, size: (u32, u32), most: i32) -> Option<render.PreparedTile> needs { std.sys.Fs } {
     // A disk that is full or read-only costs time at the next start, nothing else.
     let _ = disk.put(key, size.0, size.1, d.w, d.h, d.opaque, d.rgba)
     let (w, h) = (d.w.to_i32(), d.h.to_i32())
-    render.prepare_tile(w, h, pix.Pixels { w: d.w, h: d.h, opaque: d.opaque, rgba: move d.rgba }.into_bgra())
+    render.prepare_tile_within(w, h, pix.Pixels { w: d.w, h: d.h, opaque: d.opaque, rgba: move d.rgba }.into_bgra(), most)
 }
 
 priv fn Hand.whole(mut h: Hand, p: PhotoPool, job: PhotoJob, edge: u32, mut done: PhotoDone) needs { mac.ImageIo, mac.Metal, sk.Lib, std.sys.Fs } fails { NoPhoto } {
@@ -294,11 +295,13 @@ fn PageRecord.key(r: PageRecord, path: str, viewport: [u32; 2]) -> ThumbKey {
     ThumbKey.for_artboard(path, state, viewport, render.ATLAS_MAX_CONTENT.to_u32())
 }
 
-priv fn Hand.page(mut h: Hand, p: PhotoPool, job: PhotoJob, viewport: [u32; 2], with_picture: bool, mut done: PhotoDone) needs { sk.Lib, std.sys.Fs } fails { NoPhoto } {
+priv fn Hand.page(mut h: Hand, p: PhotoPool, job: PhotoJob, viewport: [u32; 2], with_picture: bool, most: i32, mut done: PhotoDone)
+    needs { sk.Lib, std.sys.Fs } fails { NoPhoto }
+{
     let disk = ThumbDiskCache.new(job.data_dir)
     let name = ThumbKey.for_page(job.path, viewport)
     done.size = (viewport[0], viewport[1])
-    if !with_picture && page_on_disk(disk, name, job.path, viewport, mut done) {
+    if !with_picture && page_on_disk(disk, name, job.path, viewport, most, mut done) {
         let _ = p.from_disk.fetch_add(1, .SeqCst)
         return
     }
@@ -326,13 +329,13 @@ priv fn Hand.page(mut h: Hand, p: PhotoPool, job: PhotoJob, viewport: [u32; 2], 
     let .Some(px) = small else { fail NoPhoto { what: "there is no memory for it" } }
     let key = record.key(job.path, viewport)
     done.kept = [name.hash.clone(), key.hash.clone()]
-    done.tile = tile_of(disk, key, mac.DecodedImage { w: px.w, h: px.h, opaque: true, rgba: px.rgba, premultiplied: false }, done.size)
+    done.tile = tile_of(disk, key, mac.DecodedImage { w: px.w, h: px.h, opaque: true, rgba: px.rgba, premultiplied: false }, done.size, most)
     // Last: without its tile it says nothing.
     let _ = disk.put_page(name, record)
 }
 
 /// The tile of a page whose files are all as they were.
-priv fn page_on_disk(disk: ThumbDiskCache, name: ThumbKey, path: str, viewport: [u32; 2], mut done: PhotoDone) -> bool needs { std.sys.Fs } {
+priv fn page_on_disk(disk: ThumbDiskCache, name: ThumbKey, path: str, viewport: [u32; 2], most: i32, mut done: PhotoDone) -> bool needs { std.sys.Fs } {
     let .Some(record) = disk.get_page(name) else { return false }
     // The page's own file is the first.
     if record.version != PAGE_VERSION || record.files.is_empty() || record.files[0].path != path { return false }
@@ -340,7 +343,7 @@ priv fn page_on_disk(disk: ThumbDiskCache, name: ThumbKey, path: str, viewport: 
     let key = record.key(path, viewport)
     let .Some(kept) = move disk.get(key) else { return false }
     let (w, h) = (kept.w.to_i32(), kept.h.to_i32())
-    done.tile = render.prepare_tile(w, h, kept.into_bgra())
+    done.tile = render.prepare_tile_within(w, h, kept.into_bgra(), most)
     if done.tile.is_none() { return false }
     done.kept = [name.hash.clone(), key.hash.clone()]
     done.page = .Some(ReadPage { revision: record.revision, title: record.title, loaded_assets: record.assets, picture: .None })

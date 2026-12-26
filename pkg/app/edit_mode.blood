@@ -94,6 +94,8 @@ pub struct ArtboardManager {
     priv unsaid: Vec<str> = []
     priv docs: Vec<LiveDoc> = []
     priv artboards: Vec<Artboard> = []
+    /// Where each is in `artboards`, by its card.
+    priv places: Map<str, u64> = Map.new()
     priv clock: u64 = 0
     priv max_live_docs: u64 = MAX_LIVE_DOCS
     priv pinned_card: Option<str> = .None
@@ -148,10 +150,12 @@ fn ArtboardManager.live_at(m: ArtboardManager, card_id: str) -> Option<u64> {
 }
 
 fn ArtboardManager.known_at(m: ArtboardManager, card_id: str) -> Option<u64> {
-    for i in 0..m.artboards.len() {
-        if m.artboards[i].id == card_id { return .Some(i) }
-    }
-    .None
+    m.places.lookup(card_id)
+}
+
+fn ArtboardManager.add_artboard(mut m: ArtboardManager, move a: Artboard) {
+    m.places.insert(a.id.clone(), m.artboards.len())
+    m.artboards.push(move a)
 }
 
 fn ArtboardManager.failure_of(m: ArtboardManager, card_id: str) -> Option<view LoadFailure> from { m } {
@@ -228,6 +232,7 @@ pub fn ArtboardManager.lost(mut m: ArtboardManager, card_id: str, edition: u64, 
         if m.live_at(card_id).is_some() || !m.artboards[at].waiting { return }
         revision = m.artboards[at].asked_revision.clone()
         m.drop_artboard(card_id)
+        let _ = m.editions.remove(card_id)
     }
     m.unsaid.push("$path does not load: $why")
     m.forget_failure(card_id)
@@ -307,7 +312,7 @@ fn ArtboardManager.note_doc(mut m: ArtboardManager, card_id: str) {
         title: m.docs[i].page.title(),
         last_used: m.clock,
     }
-    if m.known_at(card_id) is .Some(at) { m.artboards[at] = move fresh } else { m.artboards.push(move fresh) }
+    if m.known_at(card_id) is .Some(at) { m.artboards[at] = move fresh } else { m.add_artboard(move fresh) }
 }
 
 /// Lets go of every document but one being edited. They load again when they are needed.
@@ -615,7 +620,7 @@ fn ArtboardManager.put_off(mut m: ArtboardManager, card: model.Card, path: str, 
     m.forget_failure(card.id)
     m.drop_artboard(card.id)
     m.said.insert(card.id.clone(), card.html_path.clone() ?? "")
-    m.artboards.push(Artboard {
+    m.add_artboard(Artboard {
         id: card.id.clone(), path: path.clone(), viewport, revision: "", loaded_assets: [], title: .None, last_used: 0, waiting: true,
         asked_revision: card.revision.clone(),
     })
@@ -727,7 +732,11 @@ fn ArtboardManager.compile(mut m: ArtboardManager, card_id: str) -> bool needs {
 
 fn ArtboardManager.drop_artboard(mut m: ArtboardManager, card_id: str) needs { sk.Lib } {
     m.drop_doc(card_id)
-    m.artboards.retain { a => a.id != card_id }
+    if m.places.remove(card_id) is .Some(at) {
+        // The last one takes its place.
+        let _ = try m.artboards.swap_remove(at)
+        if at < m.artboards.len() { m.places.insert(m.artboards[at].id.clone(), at) }
+    }
     if m.pictures.remove(card_id) is .Some(old) { old.free() }
     m.drop_thumbnail(card_id)
     m.cache.invalidate(card_id)

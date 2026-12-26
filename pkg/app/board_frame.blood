@@ -119,7 +119,7 @@ pub fn BoardView.texture_names(v: BoardView, mut out: Vec<u32>) {
 fn BoardView.note_photos(mut v: BoardView) {
     let counts = std.sync.Shared.with(v.links.pool, { p => p.photos.counts() })
     v.stats.tiles = v.gallery.tiles.slot_count()
-    v.stats.tile_pages = v.gallery.tiles.page_count()
+    v.stats.tile_pages = v.gallery.tiles.page_count() + v.gallery.large.page_count()
     v.stats.tiles_asked = v.gallery.tiles_flying
     v.stats.sharp_images = v.gallery.sharp.len()
     v.stats.sharp_mb = v.gallery.sharp.bytes() / (1024 * 1024)
@@ -200,7 +200,7 @@ fn BoardView.request_textures(mut v: BoardView, fast: bool, device: u64) needs {
         let visible = r.x < seen.right() && r.right() > seen.x && r.y < seen.bottom() && r.bottom() > seen.y
         let page = card.viewport_or_default()
         let device_w = card.w.to_f32() * device_scale
-        let thumbnail: Option<i32> = if (try v.manager.thumbnails.get(card.id)) is .Ok(image) { .Some(image.width()) } else if v.gallery.tiles.get(card.id) is .Some(t) { .Some(t.content_w) } else { .None }
+        let thumbnail: Option<i32> = if (try v.manager.thumbnails.get(card.id)) is .Ok(image) { .Some(image.width()) } else if v.gallery.tile_width(card.id) > 0 { .Some(v.gallery.tile_width(card.id)) } else { .None }
         requests.push(render.TextureRequest {
             id: card.id.clone(), picture_id: picture.id(), viewport: page,
             edge: if visible { render.texture_edge_for(device_w, page, thumbnail) } else { .None },
@@ -305,6 +305,7 @@ pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui) -> Ve
         artboard_details: .Some(details),
         card_images: v.manager.card_images,
         tiles: .Some(v.gallery.tiles),
+        large_tiles: .Some(v.gallery.large),
         sharp_images: .Some(sharp),
         broken_images: .Some(v.gallery.broken),
         fps: v.fps,
