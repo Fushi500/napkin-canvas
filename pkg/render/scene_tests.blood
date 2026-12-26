@@ -230,6 +230,7 @@ struct NoArt {
     pictures: Map<str, sk.Recorded> = Map.new()
     images: Map<str, Blit> = Map.new()
     card_images: Map<str, CardImage> = Map.new()
+    details: Map<str, ArtboardDetail> = Map.new()
     selected: Vec<str> = []
     agents: Vec<model.AgentPresence> = []
     claims: Vec<model.Claim> = []
@@ -724,6 +725,113 @@ test "three hundred image cards take one call for each image and few for all the
         for i in 0..300u64 { assert s.close(i % 20 * 72 + 32, i / 20 * 52 + 20, colors[i % 3]) }
         for i in own.card_images.values_view() { i.free() }
         one.free()
+        ui.free()
+    }
+}
+
+/// A tile for every card, of one colour each, in an order of its own.
+fn tiles_for(board: model.Board, by_cpu: bool, colors: [gfx.Color]) -> ThumbAtlas needs { sk.Lib } {
+    let tiles = ThumbAtlas.new(by_cpu)
+    let n = board.cards.len()
+    for k in 0..n {
+        let i = k * 7 % n
+        let image = solid_image(24, 15, colors[i % colors.len()])
+        let _ = tiles.put(board.cards[i].id, 24, 15, image.bgra())
+        image.free()
+    }
+    tiles
+}
+
+test "three hundred cards with tiles take one call for each page of them" {
+    provide { sk.Lib, std.sys.SystemFs } {
+        let ui = Ui.new()
+        let colors = [RED, GREEN, BLUE]
+        let art = NoArt {}
+        let waiting: Map<str, SharpImage> = Map.new()
+        for kind in [model.CardKind.Image, .Artboard] {
+            let board = image_board(300, 320.0)
+            for i in 0..300u64 { board.cards[i].kind = kind }
+            let state = empty_state(board, Theme.DARK, art)
+            state.camera = at_camera(0.0, 0.0, 0.2)
+            state.viewport = (1440.0, 900.0)
+            let shared = tiles_for(board, false, colors)
+            assert shared.page_count() == 5
+            let faces = SceneState { tiles: .Some(shared), sharp_images: .Some(waiting), artboard_details: .Some(art.details), ..state }
+            let p = world_of(faces, mut ui)
+            // The pages, and for artboards two kinds of shadows, pills and titles.
+            assert draw_calls(p) <= (if kind is .Artboard { 10u64 } else { 6 })
+
+            // Whoever draws without a graphics card has the same tiles as images of their own.
+            let own = tiles_for(board, true, colors)
+            let s = shoot_world(SceneState { tiles: .Some(own), ..faces }, mut ui)
+            for i in 0..300u64 { assert s.close(i % 20 * 72 + 32, i / 20 * 52 + 20, colors[i % 3]) }
+            own.clear()
+            shared.clear()
+        }
+        ui.free()
+    }
+}
+
+test "an image card shows the sharpest image there is, and a plain face until there is one" {
+    provide { sk.Lib, std.sys.SystemFs } {
+        let ui = Ui.new()
+        let board = model.Board { cards: [
+            at_rect(.Image, "tile", 0.0, 0.0, 200.0, 200.0), at_rect(.Image, "whole", 300.0, 0.0, 200.0, 200.0), at_rect(.Image, "part", 600.0, 0.0, 200.0, 200.0),
+            at_rect(.Image, "waits", 0.0, 300.0, 200.0, 200.0), at_rect(.Image, "broken", 300.0, 300.0, 200.0, 200.0),
+        ] }
+        let tiles = ThumbAtlas.new(true)
+        let (wide, green, red) = (thirds(240, 80), solid_image(64, 64, GREEN), solid_image(50, 50, RED))
+        for id in ["tile", "whole", "part"] { let _ = tiles.put(id, 240, 80, wide.bgra()) }
+        let sharp: Map<str, SharpImage> = Map.new()
+        sharp.insert("whole", SharpImage { whole: Blit.of(green), size: (64.0, 64.0) })
+        // The left upper quarter of the image, which is twice as wide as the card shows
+        let part = ArtboardDetail { image: Blit.of(red), source: sk.Rect { x: 100.0, y: 0.0, w: 100.0, h: 100.0 }, scale: 0.5, picture_id: 1 }
+        sharp.insert("part", SharpImage { whole: Blit.of(green), part: .Some(part), size: (400.0, 200.0) })
+        let broken: Set<str> = Set.new()
+        let _ = broken.insert("broken")
+        let art = NoArt {}
+        let state = empty_state(board, Theme { surface: BLUE, ..Theme.DARK }, art)
+        state.tiles = .Some(tiles)
+        state.sharp_images = .Some(sharp)
+        state.broken_images = .Some(broken)
+        state.camera = at_camera(20.0, 20.0, 1.0)
+        state.viewport = (1000.0, 600.0)
+        let s = shoot_world(state, mut ui)
+        // The middle third of the tile covers the card
+        for (x, y) in [(30u64, 120u64), (120, 120), (210, 120)] { assert s.close(x, y, GREEN) }
+        for (x, y) in [(330u64, 120u64), (510, 200)] { assert s.close(x, y, GREEN) }
+        for (x, y, color) in [(630u64, 40u64, RED), (712, 112, RED), (728, 60, GREEN), (650, 128, GREEN), (810, 200, GREEN)] { assert s.close(x, y, color) }
+        for (x, y) in [(30u64, 420u64), (105, 435)] { assert s.close(x, y, BLUE) }
+        assert !s.close(405, 435, BLUE)
+        for i in [wide, green, red] { i.free() }
+        tiles.clear()
+        ui.free()
+    }
+}
+
+/// Which of the 40 cards of an `image_board` are red below their middle.
+fn red_ones(s: Shot) -> u64 {
+    let n: u64 = 0
+    for i in 0..40u64 { if s.close(i % 20 * 72 + 32, i / 20 * 52 + 30, RED) { n += 1 } }
+    n
+}
+
+test "only a few artboards without an image are drawn as vectors in a frame" {
+    provide { sk.Lib, std.sys.SystemFs } {
+        let ui = Ui.new()
+        let board = image_board(40, 320.0)
+        for i in 0..40u64 { board.cards[i].kind = .Artboard }
+        let art = NoArt {}
+        let red = red_picture()
+        for card in board.cards { art.pictures.insert(card.id.clone(), red) }
+        let state = empty_state(board, Theme { surface: BLUE, ..Theme.DARK }, art)
+        state.camera = at_camera(0.0, 0.0, 0.2)
+        state.viewport = (1440.0, 900.0)
+        assert red_ones(shoot_world(state, mut ui)) == 40
+        state.artboard_details = .Some(art.details)
+        ui.begin_frame()
+        assert red_ones(shoot_world(state, mut ui)) == MOST_REPLAYS
+        red.free()
         ui.free()
     }
 }

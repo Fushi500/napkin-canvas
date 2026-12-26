@@ -203,6 +203,10 @@ pub fn ThumbAtlas.clear(mut a: ThumbAtlas) needs { sk.Lib } {
     a.pages.clear()
 }
 
+/// Whether `more` keys without a cell would get one.
+pub fn ThumbAtlas.has_room(a: ThumbAtlas, more: u64) -> bool { a.entries.len() + more <= ATLAS_MAX_PAGES * (CELLS_ACROSS * CELLS_ACROSS).to_u64() }
+pub fn ThumbAtlas.is_by_cpu(a: ThumbAtlas) -> bool { a.by_cpu }
+
 /// Adds the numbers of the pages, for `gpu.Gpu.keep_only`.
 pub fn ThumbAtlas.page_ids(a: ThumbAtlas, mut out: Vec<u32>) { for p in a.pages { out.push(p.id) } }
 pub fn ThumbAtlas.page_count(a: ThumbAtlas) -> u64 { a.pages.len() }
