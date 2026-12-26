@@ -361,15 +361,45 @@ priv fn check_pictures(mut report: Report) needs { mac.Sys, SelfTest, std.sys.St
     check(mut report, "time for a file name", now.len() == 17 && now.starts_with("20"), now)
 }
 
-// The rest of this file runs by hand. This needs no window, so CI runs it on a Mac.
-test "pictures and files come off the clipboard" {
+priv fn check_copies(mut report: Report) needs { mac.Sys, std.sys.Stdio } {
+    let kept = mac.set_clipboard_png(PICTURE)
+    let png = pasted(PICTURE.len())
+    check(mut report, "copied picture", kept && png[..].eq(PICTURE[..]) && mac.clipboard_text() is .None, "${png.len()} bytes")
+
+    let cards = "{\"cards\":[{\"id\":\"a\",\"text\":\"привет 👋\"}]}"
+    let stored = mac.set_clipboard_napkin(cards, "привет")
+    let back = mac.clipboard_napkin() ?? "(none)"
+    let text = mac.clipboard_text() ?? "(none)"
+    check(mut report, "copied cards and their text", stored && back == cards && text == "привет", "$back $text")
+    let bare = mac.set_clipboard_napkin(cards, "")
+    let bare_back = mac.clipboard_napkin() ?? "(none)"
+    check(mut report, "copied cards without a text", bare && bare_back == cards && mac.clipboard_text() is .None, bare_back)
+
+    let _ = mac.set_clipboard("plain")
+    check(mut report, "text takes the cards away", mac.clipboard_napkin() is .None, "")
+    let _ = mac.set_clipboard_napkin(cards, "")
+    let _ = mac.set_clipboard_png(PICTURE)
+    check(mut report, "a picture takes the cards away", mac.clipboard_napkin() is .None, "")
+}
+
+// These two need no window, so CI runs them. The rest of this file runs by hand.
+test "where there is no AppKit nothing is copied" {
+    if std.os.target() is .MacOs { return }
+    provide { mac.Sys } {
+        assert !mac.set_clipboard_png(PICTURE) && !mac.set_clipboard_napkin("{}", "text") && mac.clipboard_napkin() is .None
+    }
+}
+
+// One test, because tests may run at once and there is one state behind all of these.
+test "pictures, files and cards go on and off the clipboard" {
     if std.os.target() is .MacOs {
         provide { std.sys.Host, mac.Sys, SelfTest } {
             mac.use_pasteboard("napkin.mac.tests")
             assert mac.set_clipboard("text")
             let report = Report { passed: 0, failed: 0 }
             check_pictures(mut report)
-            assert report.failed == 0 && report.passed == 6
+            check_copies(mut report)
+            assert report.failed == 0 && report.passed == 11
         }
     }
 }
@@ -391,6 +421,7 @@ priv fn check_app(mut report: Report) needs { mac.Sys, SelfTest, std.sys.Stdio }
     check(mut report, "long clipboard text", long_back == long, "${long_back.len()} bytes")
 
     check_pictures(mut report)
+    check_copies(mut report)
 
     mac.set_title("mac demo — проверка")
     let icons: [mac.CursorIcon] = [
