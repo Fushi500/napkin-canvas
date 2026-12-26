@@ -14,6 +14,8 @@
 
 A board is saved where its artboards are. The folder you opened holds the `.html` files. A hidden folder in it, `.canvas-data`, holds the board: where each card is, notes, drawings, pictures. If you move or copy the folder, the whole board goes with it.
 
+In `.canvas-data/thumbs` the app keeps small previews of the pictures and artboards on the board, so that a large board does not have to read every file again when it opens. The app removes old previews by itself. You can delete the folder at any time: the previews are made again.
+
 The app remembers every folder you open:
 
 - **On the home screen**, which is what the app and `napkin open` start with, every board is a card with a picture of its first artboards, its folder, and when you last opened it. Click a card or press `Enter` to open it, move with the arrow keys, or type to search by name. **New board…** (`Cmd+N`) makes a folder in `~/Napkin`, or where you choose, and opens it. **Open folder…** (`Cmd+O`) opens a folder you already have. You can also drop a folder on the app's icon in the Dock, or use **Open With** in Finder.
@@ -80,7 +82,7 @@ Artboards are drawn, never executed: no JavaScript runs, and nothing is loaded f
 | Shortcut | What it does |
 |---|---|
 | `Cmd+Z` and `Cmd+Shift+Z` | Undo and redo |
-| `Cmd+V` | Paste a picture, or picture files copied in Finder (PNG, JPEG, WebP, GIF, BMP, SVG, up to 50 MB each). They land at the pointer, and the files go into `images` in the board's folder, where your pages can use them. Undo removes the card and keeps the file |
+| `Cmd+V` | Paste a picture, or picture files copied in Finder (PNG, JPEG, WebP, GIF, BMP, SVG, HEIC, AVIF, TIFF, up to 50 MB each). They land at the pointer, and the files go into `images` in the board's folder, where your pages can use them, all but HEIC, AVIF and TIFF, which [only cards show](DIFFERENCES.md#compared-with-chrome). Undo removes the card and keeps the file |
 | `Cmd+A` | Select every card |
 | `Cmd+E` | Export the deck as a PDF ([modes](CLI.md#pdf-export)) |
 | `Cmd+Shift+L` | Change between light and dark |
