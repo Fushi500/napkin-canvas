@@ -292,7 +292,7 @@ fn BoardView.sync_manager(mut v: BoardView) needs { AppServices } {
     if !v.dirty { return }
     v.dirty = false
     let _ = v.manager.sync_board_cards(v.board, v.folder)
-    v.gallery.keep_cards(v.manager)
+    v.gallery.keep_cards(v.board, v.manager)
 }
 
 /// Tries again every artboard and image that could not be read.

@@ -82,6 +82,8 @@ pub struct Gallery {
     tiles_flying: u64 = 0
     pages_flying: u64 = 0
     frame: u64 = 0
+    /// When workers last had something ready: what they unpacked it from is freed by now, but still with the process.
+    worked_ns: Option<u64> = .None
     /// The thumbnails of cards that are gone were cleared away.
     tidied: bool = false
 }
@@ -181,8 +183,8 @@ fn Gallery.ids(g: Gallery) -> Vec<str> {
     out
 }
 
-/// Forgets the cards that left the board.
-fn Gallery.keep_cards(mut g: Gallery, manager: ArtboardManager) needs { sk.Lib } {
+/// Forgets the cards that left the board, and notes those that name no file.
+fn Gallery.keep_cards(mut g: Gallery, board: model.Board, manager: ArtboardManager) needs { sk.Lib } {
     for id in g.ids() {
         if manager.edition(id) != 0 { continue }
         let c = g.card(id)
@@ -194,6 +196,7 @@ fn Gallery.keep_cards(mut g: Gallery, manager: ArtboardManager) needs { sk.Lib }
         let _ = g.broken.remove(id)
         let _ = g.kept.remove(id)
     }
+    for card in board.cards { if card.kind is .Image && manager.edition(card.id) == 0 { let _ = g.broken.insert(card.id.clone()) } }
 }
 
 /// Frees the cell of the card that was on screen longest ago. False when all are on screen.
@@ -219,10 +222,11 @@ fn Gallery.make_room(mut g: Gallery, large: bool) -> bool needs { sk.Lib } {
     true
 }
 
-/// The image that a card's picture is sharp with, if there is one.
+/// The image that a card on screen is sharp with, if there is one.
 fn Gallery.sharp_image(g: Gallery, id: str) -> Option<render.SharpImage> {
-    let .Some(whole) = g.sharp.image(id) else { return .None }
     let c = g.card(id)
+    if c.seen != g.frame { return .None }
+    let .Some(whole) = g.sharp.image(id) else { return .None }
     .Some(render.SharpImage { whole, part: g.parts.detail(id), size: (std.num.max(c.w, 1).to_f32(), std.num.max(c.h, 1).to_f32()) })
 }
 
@@ -237,6 +241,7 @@ fn BoardView.collect_photos(mut v: BoardView, mut frames: Frames) -> bool needs 
             done.free()
             continue
         }
+        v.gallery.worked_ns = .Some(v.last_frame_ns)
         match done.work {
             .Tile(_) | .Page { .. } => {
                 tiles += 1

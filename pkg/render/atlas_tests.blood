@@ -115,10 +115,10 @@ test "the pages have a limit" {
 test "a thousand small tiles share four pages" {
     provide { sk.Lib } {
         let a = ThumbAtlas.new_small(false)
-        let (px, keys) = (plain_px(300, 200, 0xff102030), thumb_keys(0, 1000))
+        let (px, keys) = (plain_px(120, 80, 0xff102030), thumb_keys(0, 1000))
         let taken: Set<(u32, i32, i32)> = Set.new()
         for k in keys {
-            let .Some(t) = prepare_tile_within(300, 200, px, ATLAS_SMALL_CONTENT) else { assert false; return }
+            let .Some(t) = prepare_tile_within(120, 80, px, ATLAS_SMALL_CONTENT) else { assert false; return }
             let .Some((s, w)) = a.place(k, move t) else { assert false; return }
             assert (s.content_w, s.content_h) == (120, 80) && small_tile_width(300, 200) == 120
             assert w.x % ATLAS_SMALL_CELL == 0 && w.y % ATLAS_SMALL_CELL == 0 && w.x + w.w <= 2048 && w.y + w.h <= 2048 && w.w <= ATLAS_SMALL_CELL
@@ -126,7 +126,7 @@ test "a thousand small tiles share four pages" {
         }
         assert a.page_count() == 4 && a.bytes() < 90 * 1024 * 1024
         // One made for the usual cells does not fit, and what is there stays.
-        assert a.put("card-1", 300, 200, px).is_none() && a.get("card-1").is_some()
+        assert a.put("card-1", 240, 160, plain_px(240, 160, 7)).is_none() && a.get("card-1").is_some()
         for k in keys { a.remove(k) }
         assert a.page_count() == 0
 

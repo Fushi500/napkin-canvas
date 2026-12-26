@@ -92,12 +92,14 @@ pub struct PhotoPool {
     priv done: std.sync.Channel<PhotoDone>
     priv from_disk: std.sync.Atomic<u64>
     priv made: std.sync.Atomic<u64>
+    /// 1 once nobody waits for results any more.
+    priv closing: std.sync.Atomic<u64>
 }
 
 pub fn PhotoPool.new() -> PhotoPool {
     PhotoPool {
         jobs: std.sync.Channel.unbounded<PhotoJob>(), done: std.sync.Channel.unbounded<PhotoDone>(),
-        from_disk: std.sync.Atomic.new<u64>(0), made: std.sync.Atomic.new<u64>(0),
+        from_disk: std.sync.Atomic.new<u64>(0), made: std.sync.Atomic.new<u64>(0), closing: std.sync.Atomic.new<u64>(0),
     }
 }
 
@@ -114,8 +116,11 @@ pub fn PhotoPool.try_recv(p: PhotoPool) -> Option<PhotoDone> {
 pub fn PhotoPool.has_results(p: PhotoPool) -> bool { p.done.len() > 0 }
 pub fn PhotoPool.counts(p: PhotoPool) -> PhotoCounts { PhotoCounts { from_disk: p.from_disk.load(.SeqCst), made: p.made.load(.SeqCst) } }
 
-/// Lets the workers return once the queue is empty.
-pub fn PhotoPool.close(p: PhotoPool) { p.jobs.close() }
+/// Lets the workers return after what they are at. What is queued is not done: the window waits for them to close.
+pub fn PhotoPool.close(p: PhotoPool) {
+    p.closing.store(1, .SeqCst)
+    p.jobs.close()
+}
 
 /// Frees the pool with what nobody collected, once its workers have returned.
 pub fn PhotoPool.release(move p: PhotoPool) needs { mac.Metal, sk.Lib } {
@@ -128,6 +133,7 @@ pub fn PhotoPool.release(move p: PhotoPool) needs { mac.Metal, sk.Lib } {
 pub fn PhotoPool.work(p: PhotoPool, notify: || -> ()) needs { mac.ImageIo, mac.Metal, sk.Lib, std.sys.Clock, std.sys.Fs } {
     let hand = Hand {}
     while move (try p.jobs.recv()) is .Ok(job) {
+        if p.closing.load(.SeqCst) != 0 { continue }
         if p.done.send(hand.does(p, job)) is .Err(_) { break }
         notify()
     }

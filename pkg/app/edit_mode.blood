@@ -653,6 +653,7 @@ fn ArtboardManager.sync_image(mut m: ArtboardManager, card: model.Card) -> bool
         m.drop_card_image(card.id)
         let _ = m.image_paths.remove(card.id)
         let _ = m.editions.remove(card.id)
+        let _ = m.said.remove(card.id)
         return false
     }
     if m.deferred {

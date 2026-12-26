@@ -782,6 +782,8 @@ test "an image card shows the sharpest image there is, and a plain face until th
         let tiles = ThumbAtlas.new(true)
         let (wide, green, red) = (thirds(240, 80), solid_image(64, 64, GREEN), solid_image(50, 50, RED))
         for id in ["tile", "whole", "part"] { let _ = tiles.put(id, 240, 80, wide.bgra()) }
+        let larger = ThumbAtlas.new(true)
+        let _ = larger.put("tile", 50, 50, red.bgra())
         let sharp: Map<str, SharpImage> = Map.new()
         sharp.insert("whole", SharpImage { whole: Blit.of(green), size: (64.0, 64.0) })
         // The left upper quarter of the image, which is twice as wide as the card shows
@@ -803,8 +805,12 @@ test "an image card shows the sharpest image there is, and a plain face until th
         for (x, y, color) in [(630u64, 40u64, RED), (712, 112, RED), (728, 60, GREEN), (650, 128, GREEN), (810, 200, GREEN)] { assert s.close(x, y, color) }
         for (x, y) in [(30u64, 420u64), (105, 435)] { assert s.close(x, y, BLUE) }
         assert !s.close(405, 435, BLUE)
+        // A large tile goes before the small one
+        state.large_tiles = .Some(larger)
+        assert shoot_world(state, mut ui).close(120, 120, RED)
         for i in [wide, green, red] { i.free() }
         tiles.clear()
+        larger.clear()
         ui.free()
     }
 }

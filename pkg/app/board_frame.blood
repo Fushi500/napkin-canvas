@@ -90,6 +90,10 @@ pub fn BoardView.prepare(mut v: BoardView, mut frames: Frames, now: u64) -> bool
         shot.rest_photos()
         sk.give_back()
     }
+    if v.gallery.worked_ns is .Some(at) && now.saturating_sub(at) >= UNPACKED_NS {
+        v.gallery.worked_ns = .None
+        sk.give_back()
+    }
     let fast = v.is_fast_camera(now)
     if frames.losses != v.losses {
         v.losses = frames.losses
@@ -333,6 +337,7 @@ pub fn BoardView.next_deadline(v: BoardView, now: u64) -> Option<u64> {
     if v.manager.preview_dirty { times.push(v.previewed_ns + PREVIEW_NS) }
     if v.toast is .Some(t) { times.push(t.since_ns + TOAST_NS) }
     if v.unpacked_ns is .Some(at) { times.push(at + UNPACKED_NS) }
+    if v.gallery.worked_ns is .Some(at) { times.push(at + UNPACKED_NS) }
     if v.broadcasts.len() > 0 {
         let latest = v.broadcasts[v.broadcasts.len() - 1].timestamp_ms
         if latest > v.dismissed_ms { times.push(now + (latest + BROADCAST_MS).saturating_sub(v.wall_ms + now / 1_000_000) * 1_000_000) }

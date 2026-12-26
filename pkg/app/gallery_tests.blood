@@ -229,6 +229,18 @@ test "a pasted file that turns out to be damaged is said to be, until it is save
         let tried = photo_counts(v)
         assert settle(mut v, mut frames, look) == 1 && photo_counts(v) == tried
 
+        // One on the web is not fetched.
+        let own = v.board.cards[0].image.clone()
+        v.board.cards[0].image = .Some("https://example.com/a.png")
+        v.dirty = true
+        v.sync_manager()
+        assert v.gallery.broken.contains(v.board.cards[0].id) && v.gallery.tiles.slot_count() == 199
+        v.board.cards[0].image = own
+        v.dirty = true
+        v.sync_manager()
+        let _ = settle(mut v, mut frames, look)
+        assert !v.gallery.broken.contains(v.board.cards[0].id) && v.gallery.tiles.slot_count() == 200
+
         let copied = v.board.cards[200].image ?? ""
         std.sys.Fs.write(copied, plain_png(400, 100))?
         assert v.manager.reload_path(canonical(copied), v.board) == 1
@@ -244,7 +256,15 @@ test "with very many pictures the tiles are small, and larger where they are dra
         let dir = canonical(temp.path())
         let running = server_in(dir, "crowd", false)?
         defer running.close()
-        let board = photo_board(dir, 600, 330, 220)?
+        // Six hundred cards of four files: how many cards there are is what counts here.
+        let board = photo_board(dir, 4, 330, 220)?
+        for i in 4..600u64 {
+            let card = board.cards[i % 4].clone()
+            card.id = "photo-$i"
+            card.x = (i % 20).to_f64() * 320.0
+            card.y = (i / 20).to_f64() * 220.0
+            board.cards.push(card)
+        }
         let v = photo_view(running, model.Board { cards: board.cards[..500].to_vec() })?
         defer BoardView.free(move v)
         let frames = Frames.on(0, 0, "cpu")
@@ -342,6 +362,20 @@ test "a board of many pages opens without laying one out, and those somebody is 
             v.sync_manager()
             assert !v.manager.many && v.manager.pictures.len() == 4 && v.manager.thumbnails.len() == 2 && v.gallery.tiles.slot_count() == 4
         }
+    }
+}
+
+test "a pool that is closed does nothing more" {
+    provide { std.sys.Host, mac.ImageIo, mac.Metal, sk.Lib } {
+        let pool = PhotoPool.new()
+        for i in 0..40u64 {
+            assert pool.submit(PhotoJob { owner: 1, id: "$i", edition: 1, path: "/nowhere", work: .Tile(248), data_dir: "/nowhere", folder: "/nowhere", device: 0 })
+        }
+        pool.close()
+        pool.work(|| ())
+        assert !pool.has_results()
+        assert !pool.submit(PhotoJob { owner: 1, id: "late", edition: 1, path: "/nowhere", work: .Tile(248), data_dir: "/nowhere", folder: "/nowhere", device: 0 })
+        PhotoPool.release(move pool)
     }
 }
 
