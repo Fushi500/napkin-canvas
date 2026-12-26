@@ -87,6 +87,7 @@ pub fn BoardView.on_event(mut v: BoardView, mut ui: render.Ui, event: mac.Event)
         }
         .ModifiersChanged(held) => {
             v.set_modifiers(held)
+            v.pull_again(mut ui)
             v.update_cursor()
         }
         .KeyboardInput(key) => v.on_key(mut ui, key)
@@ -129,6 +130,15 @@ fn BoardView.on_pointer_moved(mut v: BoardView, mut ui: render.Ui, at: model.Poi
     if !cmds.is_empty() { return v.execute(mut ui, cmds, before) }
     if moved || dragging || v.it.drag.is_some() || v.it.hovered_card != hovered { mac.request_redraw() }
     v.update_cursor()
+}
+
+/// Shift and Cmd change where a card that is being dragged goes, also while the pointer rests.
+fn BoardView.pull_again(mut v: BoardView, mut ui: render.Ui) needs { AppServices } {
+    if !(v.it.drag is .Some(.MoveCards { .. }) | .Some(.ResizeCard { .. }) | .Some(.CreateShape { .. })) { return }
+    let before = v.before()
+    let at = v.cursor
+    let cmds = v.it.on_pointer_move(at, mut v.board)
+    v.execute(mut ui, cmds, before)
 }
 
 fn BoardView.on_pointer_pressed(mut v: BoardView, mut ui: render.Ui, at: model.Point) needs { AppServices } {

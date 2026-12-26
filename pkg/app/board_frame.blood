@@ -320,7 +320,9 @@ pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui, updat
         pdf_menu_open: v.pdf_menu,
         pdf_selected_only: v.pdf_selected_only,
     }
-    render.draw_canvas_scene(mut c, state, mut ui)
+    let targets = render.draw_canvas_scene(mut c, state, mut ui)
+    if !v.it.guides.is_empty() { render.draw_snap_guides(mut c, mut ui, render.Theme.for_mode(v.theme), v.it.camera, (w.to_f32(), h.to_f32()), v.it.guides) }
+    targets
 }
 
 priv fn note_edit_of(open: CardEditor, text: str) -> render.NoteEdit from { open, text } {
