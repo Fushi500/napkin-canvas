@@ -105,6 +105,7 @@ fn app_delegate_class() -> Obj needs { Sys } {
     adopt(c, c"NSApplicationDelegate")
     method(c, c"applicationShouldTerminate:", Own.should_terminate(), c"Q@:@")
     method(c, c"quitAsked:reply:", Own.quit_asked(), c"v@:@@")
+    method(c, c"checkForUpdates:", Own.check_updates(), c"v@:@")
     method(c, c"application:openURLs:", Own.open_urls(), c"v@:@@")
     method(c, c"applicationShouldHandleReopen:hasVisibleWindows:", Own.reopen(), c"B@:@B")
     method(c, c"applicationSupportsSecureRestorableState:", Own.yes_to(), c"B@:@")
@@ -135,6 +136,11 @@ pub fn should_terminate(this: Obj, cmd: Sel, sender: Obj) -> u64 needs { Sys } {
 pub fn quit_asked(this: Obj, cmd: Sel, event: Obj, reply: Obj) needs { Sys } {
     if the_window() is .Some(_) { push_quit() } else { Kit.send_opt(the_app(), sel(c"terminate:"), .None) }
 }
+
+/// The menu item names no target: AppKit finds the delegate when nothing in the window takes it.
+@target(os: "macos")
+@c_fn("bmac_check_updates")
+pub fn check_updates(this: Obj, cmd: Sel, sender: Obj) needs { Sys } { push(.CheckForUpdates) }
 
 @target(os: "macos")
 @c_fn("bmac_open_urls")
@@ -171,6 +177,7 @@ priv fn set_menu(name: str) needs { Sys } {
     // handles itself.
     let menu = pooled(move Kit.own(Kit.ns_menu(), sel(c"new")))
     let _ = menu_item(menu, "About $name", c"orderFrontStandardAboutPanel:", "")
+    let _ = menu_item(menu, "Check for Updates…", c"checkForUpdates:", "")
     Kit.send_obj(menu, sel(c"addItem:"), Kit.get(Kit.ns_menu_item(), sel(c"separatorItem")))
     let services = pooled(move Kit.own(Kit.ns_menu(), sel(c"new")))
     Kit.send_obj(
