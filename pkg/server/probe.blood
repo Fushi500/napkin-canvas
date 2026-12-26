@@ -63,7 +63,7 @@ priv fn le(bytes: [u8], at: u64, len: u64) -> Option<u32> {
     .Some(out)
 }
 
-/// Pixel size of a PNG, GIF, JPEG, WebP, BMP or SVG image, the way up it is shown.
+/// Pixel size of a PNG, GIF, JPEG, WebP, BMP, ICO or SVG image, the way up it is shown.
 priv fn image_size(bytes: [u8]) -> Option<[u32; 2]> {
     let size = raw_image_size(bytes)?
     if size[0] == 0 || size[1] == 0 { return .None }
@@ -90,10 +90,29 @@ priv fn raw_image_size(bytes: [u8]) -> Option<[u32; 2]> {
         let h = le(bytes, 22, 4)?
         return .Some([le(bytes, 18, 4)?, if h > 0x7fff_ffff { (0xffff_ffff - h) + 1 } else { h }])
     }
-    let head = std.bytes.Bytes.new()
-    head.push_bytes(bytes[..std.num.min(bytes.len(), 4096)])
-    let text: Option<str> = try head.to_str()
-    svg_size(text?)
+    if be(bytes, 0, 4) == .Some(0x0000_0100) { return icon_size(bytes) }
+    svg_size(first_text(bytes))
+}
+
+/// The largest picture in an icon. A side of 256 is written as 0.
+priv fn icon_size(bytes: [u8]) -> Option<[u32; 2]> {
+    let best: Option<[u32; 2]> = .None
+    for i in 0..le(bytes, 4, 2)?.to_u64() {
+        let (w, h) = (le(bytes, 6 + 16 * i, 1)?, le(bytes, 7 + 16 * i, 1)?)
+        let size: [u32; 2] = [if w == 0 { 256 } else { w }, if h == 0 { 256 } else { h }]
+        if best is .Some(b) && b[0] * b[1] >= size[0] * size[1] { continue }
+        best = .Some(size)
+    }
+    best
+}
+
+/// Whether a file begins as an SVG does, with a size or without.
+priv fn is_svg_text(bytes: [u8]) -> bool { find_ascii_ci(first_text(bytes), 0, "<svg").is_some() }
+
+/// What a file begins with, as far as it is text. The cut may go through a letter.
+priv fn first_text(bytes: [u8]) -> str {
+    for b in bytes[..std.num.min(bytes.len(), 64)] { if b == 0 { return "" } }
+    std.text.from_utf8_lossy(bytes[..std.num.min(bytes.len(), 4096)])
 }
 
 /// The size in the first start-of-frame segment.
@@ -165,4 +184,7 @@ test "image sizes" {
     assert image_size(std.bytes.of_str("<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 480\"></svg>")) == .Some([640, 480])
     assert image_size(std.bytes.of_str("<svg width=\"120px\" height=\"30\" xmlns=\"http://www.w3.org/2000/svg\"/>")) == .Some([120, 30])
     assert image_size(std.bytes.of_str("nope")).is_none()
+    let icon: Vec<u8> = [0, 0, 1, 0, 2, 0, 16, 16, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 38, 0, 0, 0, 0, 128, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 60, 0, 0, 0]
+    assert image_size(icon) == .Some([256, 128])
+    assert is_svg_text(std.bytes.of_str("<!-- é --><svg xmlns=\"http://www.w3.org/2000/svg\"/>")) && !is_svg_text(png)
 }

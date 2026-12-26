@@ -9,6 +9,8 @@
 /// The CRC is there because `pix` mends damaged pictures: without it half a file would come back as
 /// a photo that turns gray. It also stands in for waiting until the disk has the file.
 ///
+/// Beside the thumbnail of an artboard, `<hash>.page` says as JSON what it was made from.
+///
 /// Losing any of it costs only time. Nothing here fails: what cannot be read is not there.
 namespace app
 
@@ -23,6 +25,7 @@ priv const THUMB_QUALITY: u32 = 85
 priv const THUMB_MOST_SIDE: u32 = 2048
 priv const THUMB_MOST_ORIG: u32 = 1 << 20
 priv const THUMB_MOST_BYTES: u64 = 2 * 1024 * 1024
+priv const PAGE_MOST_BYTES: u64 = 256 * 1024
 /// A file still being written after this long has lost its writer.
 priv const THUMB_TEMP_NS: i64 = 600_000_000_000
 /// How long a deleted card's thumbnail waits for an undo: a week.
@@ -48,6 +51,9 @@ pub fn ThumbKey.for_image(canonical_path: str, file_len: u64, modified_ns: i64, 
 pub fn ThumbKey.for_artboard(canonical_path: str, revision: str, viewport: [u32; 2], max_edge: u32) -> ThumbKey {
     ThumbKey.of("artboard\n${viewport[0]}x${viewport[1]}\n$max_edge\n${revision.len()}\n$revision\n$canonical_path")
 }
+
+/// Of what is kept about an artboard, whatever state its files are in.
+pub fn ThumbKey.for_page(canonical_path: str, viewport: [u32; 2]) -> ThumbKey { ThumbKey.of("page\n${viewport[0]}x${viewport[1]}\n$canonical_path") }
 
 priv fn ThumbKey.of(what: str) -> ThumbKey { ThumbKey { hash: watcher.sha256_hex(std.bytes.of_str(what))[..32].clone() } }
 
@@ -102,6 +108,22 @@ pub fn ThumbDiskCache.put(c: ThumbDiskCache, key: ThumbKey, orig_w: u32, orig_h:
     kept.is_ok()
 }
 
+priv fn ThumbDiskCache.page_file(c: ThumbDiskCache, name: ThumbKey) -> str { "${c.dir}/${name.hash}.page" }
+
+fn ThumbDiskCache.get_page(c: ThumbDiskCache, name: ThumbKey) -> Option<PageRecord> needs { std.sys.Fs } {
+    try { .Some(std.json.decode_bytes<PageRecord>(std.sys.Fs.read_regular_bounded_nofollow(c.page_file(name), PAGE_MOST_BYTES)?)?) } catch { _ => .None }
+}
+
+fn ThumbDiskCache.put_page(c: ThumbDiskCache, name: ThumbKey, record: PageRecord) -> bool needs { std.sys.Fs } {
+    let text = std.json.encode(record)
+    if text.len() > PAGE_MOST_BYTES { return false }
+    let kept: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(c.dir)?
+        std.sys.Fs.write_atomic(c.page_file(name), std.bytes.of_str(text))?
+    }
+    kept.is_ok()
+}
+
 /// Deletes the oldest thumbnails until the rest take no more than `max_bytes`, and what writers that
 /// were cut off left behind. Returns how many bytes that freed.
 pub fn ThumbDiskCache.prune(c: ThumbDiskCache, max_bytes: u64) -> u64 needs { std.sys.Clock, std.sys.Fs } { c.drop_some(.None, max_bytes) }
@@ -138,13 +160,13 @@ priv struct ThumbFile {
 }
 
 priv fn is_thumb_name(name: str) -> bool {
-    if name.len() != 37 || !name.ends_with(".nkth") { return false }
+    if name.len() != 37 || !name.ends_with(".nkth") && !name.ends_with(".page") { return false }
     for b in std.bytes.of_str(name)[..32] { if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return false } }
     true
 }
 
 /// As `write_atomic` names a file it has not finished.
-priv fn is_thumb_temp(name: str) -> bool { name.starts_with(".") && name.contains(".nkth.blood-tmp-") }
+priv fn is_thumb_temp(name: str) -> bool { name.starts_with(".") && (name.contains(".nkth.blood-tmp-") || name.contains(".page.blood-tmp-")) }
 
 /// Indices of the files to delete.
 priv fn thumbs_to_drop(files: [ThumbFile], live: Option<Set<str>>, now_ns: i64, max_bytes: u64) -> Vec<u64> {

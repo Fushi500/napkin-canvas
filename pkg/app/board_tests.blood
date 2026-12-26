@@ -35,7 +35,7 @@ test "file sizes read as a person writes them" {
 priv fn quiet_view(running: server.CanvasServer) -> BoardView
     needs { mac.Metal, sk.Lib, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { AppError }
 {
-    let pool = std.sync.Shared.new(render.RasterPool.new())
+    let pool = std.sync.Shared.new(Workers.new())
     defer std.sync.Shared.release_with(move pool, { move p => p.release() })
     BoardView.new(running.state, running.url(), .Dark, Links.new(pool), 1)?
 }
@@ -48,7 +48,7 @@ priv fn hear(mut v: BoardView, mut ui: render.Ui, seq: u64, board: model.Board) 
 }
 
 test "what agents do to a note while it is open for typing is kept" {
-    provide { std.sys.Host, gpu.Metal, mac.Sys, mac.Waker, sk.Lib } {
+    provide { std.sys.Host, gpu.Metal, mac.ImageIo, mac.Sys, mac.Waker, sk.Lib } {
         let temp = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = canonical(temp.path())
@@ -88,7 +88,7 @@ test "what agents do to a note while it is open for typing is kept" {
 }
 
 test "undo goes through board and file steps in order, past those that agents have overtaken" {
-    provide { std.sys.Host, gpu.Metal, mac.Sys, mac.Waker, sk.Lib } {
+    provide { std.sys.Host, gpu.Metal, mac.ImageIo, mac.Sys, mac.Waker, sk.Lib } {
         let temp = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = copy_deck(temp.path())?
@@ -141,7 +141,7 @@ test "undo goes through board and file steps in order, past those that agents ha
 }
 
 test "undo and redo take the latest step first, whether it was on the board or in a file" {
-    provide { std.sys.Host, gpu.Metal, mac.Sys, mac.Waker, sk.Lib } {
+    provide { std.sys.Host, gpu.Metal, mac.ImageIo, mac.Sys, mac.Waker, sk.Lib } {
         let temp = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = copy_deck(temp.path())?
@@ -209,7 +209,7 @@ priv fn plain_png(w: u32, h: u32) -> Vec<u8> {
 }
 
 test "a pasted picture becomes a file and a card, and undo leaves the file" {
-    provide { std.sys.Host, gpu.Metal, mac.Sys, mac.Waker, sk.Lib } {
+    provide { std.sys.Host, gpu.Metal, mac.ImageIo, mac.Sys, mac.Waker, sk.Lib } {
         let temp = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move temp)
         let dir = canonical(temp.path())
@@ -248,7 +248,8 @@ test "a pasted picture becomes a file and a card, and undo leaves the file" {
         assert v.board.cards.len() == 4 && v.it.selected_cards.len() == 2
         assert v.board.cards[2].image == .Some("$images/Photo-2.PNG") && v.board.cards[2].title == .Some("Photo-2")
         assert v.board.cards[3].image == first.image && text_of("$images/Photo.PNG")? == "taken"
-        assert !is_file("$images/broken.png") && v.toast.take() is .Some(t) && t.text == "2 of 4 not pasted: notes.txt is not a PNG, JPEG, WebP, GIF, BMP or SVG picture"
+        assert !is_file("$images/broken.png") && v.toast.take() is .Some(t) && t.text == "2 of 4 not pasted: notes.txt is not a ${picture_kinds()} picture"
+        for kind in ["HEIC", "AVIF", "TIFF"] { assert picture_kinds().contains(kind) == mac.is_supported_extension(std.text.ascii_lower_str(kind)) }
 
         v.on_shortcut(mut ui, "z", true, false, false)
         assert v.board.cards.len() == 2 && is_file("$images/Photo-2.PNG")
