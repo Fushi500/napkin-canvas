@@ -350,22 +350,61 @@ pub fn clipboard_text() -> Option<str> needs { Sys } {
     .None
 }
 
+/// The type that cards of a board have on the clipboard. Only this program reads it.
+priv const CARDS_KIND: str = "io.github.rassul-red.napkin-canvas.cards"
+
+/// Copies cards: `payload` is what `clipboard_napkin` gives back, and `fallback_text` what other programs paste, which
+/// is nothing when it is empty. Whatever is copied next, here or elsewhere, takes both away.
+pub fn set_clipboard_napkin(payload: str, fallback_text: str) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let pool = Kit.pool_push()
+        let board = clipboard()
+        let _ = Kit.i64_of(board, sel(c"clearContents"))
+        let done = Kit.ask_obj_obj(board, sel(c"setString:forType:"), ns(payload), ns(CARDS_KIND))
+        if done && !fallback_text.is_empty() {
+            done = Kit.ask_obj_obj(board, sel(c"setString:forType:"), ns(fallback_text), constant(Kit.type_string()))
+        }
+        Kit.pool_pop(pool)
+        return done
+    }
+    false
+}
+
+/// The cards on the clipboard, while they are the last thing copied.
+pub fn clipboard_napkin() -> Option<str> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let pool = Kit.pool_push()
+        let found = Kit.find_obj(clipboard(), sel(c"stringForType:"), ns(CARDS_KIND))
+        let payload: Option<str> = if found is .Some(_) { .Some(text_of(found)) } else { .None }
+        Kit.pool_pop(pool)
+        return payload
+    }
+    .None
+}
+
 /// The files copied in Finder.
 pub fn clipboard_files() -> Vec<str> needs { Sys } {
     let out: Vec<str> = []
     if std.os.target() is .MacOs {
         let pool = Kit.pool_push()
-        if Kit.find(clipboard(), sel(c"pasteboardItems")) is .Some(items) {
-            for i in 0..Kit.u64_of(items, sel(c"count")) {
-                let item = Kit.get_u64(items, sel(c"objectAtIndex:"), i)
-                let Some(said) = Kit.find_obj(item, sel(c"stringForType:"), ns("public.file-url")) else { continue }
-                let Some(url) = Kit.find_obj(Kit.ns_url(), sel(c"URLWithString:"), said) else { continue }
-                // Finder names a file by its number.
-                let path = text_of(Kit.find(Kit.find(url, sel(c"filePathURL")) ?? url, sel(c"path")))
-                if !path.is_empty() { out.push(move path) }
-            }
-        }
+        out = files_on(clipboard())
         Kit.pool_pop(pool)
+    }
+    out
+}
+
+/// The paths of the files on a pasteboard: the clipboard, or what is being dragged. In the pool of the caller.
+fn files_on(board: Obj) -> Vec<str> needs { Kit } {
+    let out: Vec<str> = []
+    if Kit.find(board, sel(c"pasteboardItems")) is .Some(items) {
+        for i in 0..Kit.u64_of(items, sel(c"count")) {
+            let item = Kit.get_u64(items, sel(c"objectAtIndex:"), i)
+            let Some(said) = Kit.find_obj(item, sel(c"stringForType:"), ns("public.file-url")) else { continue }
+            let Some(url) = Kit.find_obj(Kit.ns_url(), sel(c"URLWithString:"), said) else { continue }
+            // Finder names a file by its number.
+            let path = text_of(Kit.find(Kit.find(url, sel(c"filePathURL")) ?? url, sel(c"path")))
+            if !path.is_empty() { out.push(move path) }
+        }
     }
     out
 }
@@ -408,6 +447,20 @@ pub fn clipboard_picture(most: u64) -> ClipboardPicture needs { Sys } {
         Kit.pool_pop(pool)
     }
     out
+}
+
+/// Copies a picture. `png` has the bytes of a PNG file.
+pub fn set_clipboard_png(png: [u8]) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let pool = Kit.pool_push()
+        let board = clipboard()
+        let data = Kit.data_of(Kit.ns_data(), sel(c"dataWithBytes:length:"), png, png.len())
+        let _ = Kit.i64_of(board, sel(c"clearContents"))
+        let done = Kit.ask_obj_obj(board, sel(c"setData:forType:"), data, ns("public.png"))
+        Kit.pool_pop(pool)
+        return done
+    }
+    false
 }
 
 /// The most pixels of a picture that is turned into a PNG file.

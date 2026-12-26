@@ -75,6 +75,8 @@ struct Shell {
     interpreting: bool = false
     forward_key: bool = false
     activation_click: bool = false
+    /// How many files are held over the window.
+    dragged: u32 = 0
     /// Length of the text being composed, in UTF-16 units.
     marked: u64 = 0
     input_source: str = ""

@@ -10,7 +10,7 @@ priv const PASTED_GAP: f64 = 20.0
 /// How far a picture is moved off one that lies exactly where it would go.
 priv const PASTED_STEP: f64 = 24.0
 
-/// Cmd+V while no text is being edited.
+/// Cmd+V while no text is being edited and no cards were copied.
 fn BoardView.paste(mut v: BoardView, mut ui: render.Ui) needs { AppServices } {
     if v.it.drag.is_some() { return }
     let files = mac.clipboard_files()
@@ -25,7 +25,7 @@ fn BoardView.paste(mut v: BoardView, mut ui: render.Ui) needs { AppServices } {
 /// `when` becomes part of the file's name.
 fn BoardView.paste_picture(mut v: BoardView, mut ui: render.Ui, png: [u8], when: str) needs { AppServices } {
     match move v.keep_picture("pasted-$when.png", png) {
-        .Ok(card) => v.put_pictures(mut ui, [card])
+        .Ok(card) => v.put_cards(mut ui, [card])
         .Err(why) => v.show_toast("Not pasted: $why")
     }
 }
@@ -40,7 +40,7 @@ fn BoardView.paste_files(mut v: BoardView, mut ui: render.Ui, files: [str]) need
             .Err(why) => refused.push(why)
         }
     }
-    v.put_pictures(mut ui, cards)
+    v.put_cards(mut ui, cards)
     if refused.is_empty() { return }
     v.show_toast(if files.len() == 1 { "Not pasted: ${refused[0]}" } else { "${refused.len()} of ${files.len()} not pasted: ${refused[0]}" })
 }
@@ -96,9 +96,15 @@ priv fn picture_card(path: str, frame: (f64, f64)) -> model.CardAddInput {
     }
 }
 
-/// Puts new cards around the pointer, or in the middle of the view while it is elsewhere, and
-/// selects them. One step of undo; the files stay.
-fn BoardView.put_pictures(mut v: BoardView, mut ui: render.Ui, cards: Vec<model.CardAddInput>) needs { AppServices } {
+/// Where on the board new cards go: at the pointer, or in the middle of the view while it is elsewhere.
+fn BoardView.paste_point(v: BoardView) -> model.Point needs { mac.Sys } {
+    let on_board = v.cursor_shown.is_some() && render.hud_hit_test(v.targets, v.cursor).is_none()
+    let (w, h) = viewport()
+    v.it.screen_to_world(if on_board { v.cursor } else { model.Point.new(w / 2.0, h / 2.0) })
+}
+
+/// Puts new cards around `paste_point` and selects them. One step of undo; the files stay.
+fn BoardView.put_cards(mut v: BoardView, mut ui: render.Ui, cards: Vec<model.CardAddInput>) needs { AppServices } {
     if cards.is_empty() { return }
     let open = v.before()
     let cmds = v.it.exit_artboard_edit()
@@ -107,9 +113,7 @@ fn BoardView.put_pictures(mut v: BoardView, mut ui: render.Ui, cards: Vec<model.
     let columns: u64 = 1
     while columns * columns < cards.len() { columns += 1 }
     let (places, width, height) = in_rows(cards, columns)
-    let on_board = v.cursor_shown.is_some() && render.hud_hit_test(v.targets, v.cursor).is_none()
-    let (w, h) = viewport()
-    let middle = v.it.screen_to_world(if on_board { v.cursor } else { model.Point.new(w / 2.0, h / 2.0) })
+    let middle = v.paste_point()
     let corner = model.Point.new(std.f64.round(middle.x - width / 2.0), std.f64.round(middle.y - height / 2.0))
     while v.board.cards.any({ c => c.x == corner.x && c.y == corner.y }) {
         corner.x += PASTED_STEP
@@ -127,12 +131,8 @@ fn BoardView.put_pictures(mut v: BoardView, mut ui: render.Ui, cards: Vec<model.
         let card = v.board.add_card(input, .None) catch { why => return v.show_toast("Not pasted: $why") }
         ids.push(card.id.clone())
     }
-    v.history.push(model.BoardStep.between(before, v.board))
-    v.record_undo(.Board)
-    v.save_board()
     v.it.selected_cards = ids
-    v.publish_selection()
-    mac.request_redraw()
+    v.keep_change(before)
 }
 
 /// Where cards go in rows of `columns`, and how large that is as a whole.

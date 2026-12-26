@@ -31,6 +31,7 @@ enum Scene {
     Resting
     Agents
     Updates
+    Drops
     /// One start after the other, on the same list of tabs.
     FirstTime
     AfterCrash
@@ -50,6 +51,7 @@ fn Scene.play(scene: Scene, mut s: Screens, root: str) -> Result<(), Unexpected>
         .Resting => try resting(mut s, root)
         .Agents => try agents(mut s, root)
         .Updates => try updates(mut s, root)
+        .Drops => try drops(mut s, root)
         .FirstTime => try first_time(mut s, root)
         .AfterCrash => try after_crash(mut s)
         .CrashAtStart => try crash_at_start(mut s)
@@ -607,6 +609,39 @@ fn updates(mut s: Screens, root: str) needs { AppServices } fails { Unexpected }
     must(!hears(mut s, .ReadyToRestart { app: "/x/Napkin Canvas.app", version: "99.0.0" }) && s.reopen.is_none(), "an unsaved board to stay open")?
     must(toast_of(s).contains("99.0.0 is installed"), "to be told to open it again")?
     s.tabs[0].view[0].save_error = .None
+}
+
+// ---- files from the Finder
+
+test "files let go of go onto the board in front, and a folder over the boards opens as one" {
+    provide { Machine } { assert in_temp({ root => in_window(root, .Drops) }) == "" }
+}
+
+fn drops(mut s: Screens, root: str) needs { AppServices } fails { Unexpected } {
+    open_all(mut s, root, ["a"])?
+    let _ = page_board(root, "b")?
+    let qa = Qa.new("")
+    defer qa.release()
+    let at = model.Point.new(600.0, 400.0)
+    s.tabs[0].view[0].it.camera = model.Camera { x: 0.0, y: 0.0, z: 1.0 }
+    let _ = s.on_event(.FilesHovered { x: at.x, y: at.y, count: 2 }, qa)
+    must(s.tabs[0].view[0].hovered_files == 2, "the board to say what a drop does")?
+    let _ = s.on_event(.FilesHoverLeft, qa)
+    must(s.tabs[0].view[0].hovered_files == 0, "that gone with the files")?
+    // The board begins under the row of tabs.
+    let _ = s.on_event(.FilesDropped { x: at.x, y: at.y, paths: ["$root/b/b.html"] }, qa)
+    let cards = s.tabs[0].view[0].board.cards.clone()
+    must(cards.len() == 2 && cards[1].html_path == .Some("$root/a/b.html"), "a copy of the page on the board")?
+    must(cards[1].x == 360.0 && cards[1].y == std.f64.round(at.y - strip_height() - 135.0), "it around the pointer")?
+
+    s.show_boards(false)
+    must(s.showing == .Home, "all boards")?
+    let _ = s.on_event(.FilesHovered { x: at.x, y: at.y, count: 1 }, qa)
+    let _ = s.on_event(.FilesDropped { x: at.x, y: at.y, paths: ["$root/photo.png"] }, qa)
+    must(s.showing == .Home && s.home.toast is .Some(t) && t.text.contains("Drop a folder"), "to be told what can be dropped here")?
+    let _ = s.on_event(.FilesDropped { x: at.x, y: at.y, paths: ["$root/b"] }, qa)
+    must_show(s, "a (b)")?
+    must(s.tabs[0].view[0].hovered_files == 0, "nothing said on a board in the back")?
 }
 
 // ---- the next time

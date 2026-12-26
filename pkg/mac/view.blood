@@ -18,6 +18,9 @@ const PHASE_ENDED: u64 = 8
 const PHASE_CANCELLED: u64 = 16
 const PHASE_MAY_BEGIN: u64 = 32
 
+const DRAG_NOTHING: u64 = 0
+const DRAG_COPY: u64 = 1
+
 const KEY_SPACE: u16 = 0x31
 const KEY_TAB: u16 = 0x30
 
@@ -67,6 +70,11 @@ pub extern service Own {
     @c_symbol("bmac_first_mouse") fn first_mouse() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> bool>
     @c_symbol("bmac_scroll") fn scroll() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>
     @c_symbol("bmac_magnify") fn magnify() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>
+
+    @c_symbol("bmac_drag_entered") fn drag_entered() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> u64>
+    @c_symbol("bmac_drag_moved") fn drag_moved() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> u64>
+    @c_symbol("bmac_drag_exited") fn drag_exited() -> std.ffi.CFn<fn(Obj, Sel, Option<Obj>) -> ()>
+    @c_symbol("bmac_dropped") fn dropped() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> bool>
 
     @c_symbol("bmac_should_close") fn should_close() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> bool>
     @c_symbol("bmac_became_key") fn became_key() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>
@@ -141,12 +149,19 @@ fn view_class() -> Obj needs { Sys } {
     method(c, c"acceptsFirstMouse:", Own.first_mouse(), c"B@:@")
     method(c, c"scrollWheel:", Own.scroll(), c"v@:@")
     method(c, c"magnifyWithEvent:", Own.magnify(), c"v@:@")
+
+    method(c, c"draggingEntered:", Own.drag_entered(), c"Q@:@")
+    method(c, c"draggingUpdated:", Own.drag_moved(), c"Q@:@")
+    method(c, c"draggingExited:", Own.drag_exited(), c"v@:@")
+    method(c, c"performDragOperation:", Own.dropped(), c"B@:@")
+    // Files that are held still are nothing new.
+    method(c, c"wantsPeriodicDraggingUpdates", Own.no(), c"B@:")
     Kit.register_class(c)
     c
 }
 
 /// The layer has to be in the state by now: the view takes it when told that it wants one. It hears
-/// where the pointer is if it `tracks` it, whatever is in front of the window.
+/// where the pointer is if it `tracks` it, whatever is in front of the window, and then also takes files.
 fn new_view(frame: Rect, tracks: bool) -> Owned needs { Sys } {
     let owned = Kit.own_rect(Kit.get(view_class(), sel(c"alloc")), sel(c"initWithFrame:"), frame)
     let view = Obj { raw: owned.raw }
@@ -161,6 +176,8 @@ fn new_view(frame: Rect, tracks: bool) -> Owned needs { Sys } {
         nowhere, entered_and_exited | moved | always | in_visible_rect, view, .None,
     )
     Kit.send_obj(view, sel(c"addTrackingArea:"), pooled(move area))
+    let files = Kit.get_obj(Kit.ns_array(), sel(c"arrayWithObject:"), ns("public.file-url"))
+    Kit.send_obj(view, sel(c"registerForDraggedTypes:"), files)
     owned
 }
 
@@ -688,4 +705,60 @@ pub fn magnify(this: Obj, cmd: Sel, e: Obj) needs { Sys } {
     }
     let p = view_point(this, e)
     push(.PinchGesture { delta: Kit.real_of(e, sel(c"magnification")).it, phase: phase, x: p.x, y: p.y })
+}
+
+// -- files dragged in -------------------------------------------------------------------------
+
+fn drag_point(view: Obj, drag: Obj) -> Point needs { Kit } {
+    Kit.point_of_point_opt(view, sel(c"convertPoint:fromView:"), Kit.point_of(drag, sel(c"draggingLocation")), .None)
+}
+
+/// Reports where the files are now, and answers what dropping them there would do.
+fn hover(view: Obj, drag: Obj) -> u64 needs { Sys } {
+    let count = with_shell { s => s.dragged }
+    if count == 0 { return DRAG_NOTHING }
+    let p = drag_point(view, drag)
+    push(.FilesHovered { x: p.x, y: p.y, count: count })
+    DRAG_COPY
+}
+
+fn end_hover() needs { Sys } {
+    let count = with_shell { s =>
+        let was = s.dragged
+        s.dragged = 0
+        was
+    }
+    if count > 0 { push(.FilesHoverLeft) }
+}
+
+@target(os: "macos")
+@c_fn("bmac_drag_entered")
+pub fn drag_entered(this: Obj, cmd: Sel, drag: Obj) -> u64 needs { Sys } {
+    // Counted once: Finder's files are looked up one by one, and there can be thousands.
+    let files = files_on(Kit.get(drag, sel(c"draggingPasteboard")))
+    let count = files.len().to_u32()
+    with_shell { s => s.dragged = count }
+    hover(this, drag)
+}
+
+@target(os: "macos")
+@c_fn("bmac_drag_moved")
+pub fn drag_moved(this: Obj, cmd: Sel, drag: Obj) -> u64 needs { Sys } { hover(this, drag) }
+
+@target(os: "macos")
+@c_fn("bmac_drag_exited")
+pub fn drag_exited(this: Obj, cmd: Sel, drag: Option<Obj>) needs { Sys } { end_hover() }
+
+@target(os: "macos")
+@c_fn("bmac_dropped")
+pub fn dropped(this: Obj, cmd: Sel, drag: Obj) -> bool needs { Sys } {
+    let paths = files_on(Kit.get(drag, sel(c"draggingPasteboard")))
+    if paths.is_empty() {
+        end_hover()
+        return false
+    }
+    with_shell { s => s.dragged = 0 }
+    let p = drag_point(this, drag)
+    push(.FilesDropped { x: p.x, y: p.y, paths: move paths })
+    true
 }
