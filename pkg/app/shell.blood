@@ -41,8 +41,8 @@ pub struct Screens {
     port_note: Option<str> = .None
     to_serve: std.sync.Sink<std.sync.Shared<server.Boards>>
     to_tend: std.sync.Sink<Duty>
-    /// Paints the artboards of every board.
-    pool: std.sync.Shared<render.RasterPool>
+    /// Makes the images of every board.
+    pool: std.sync.Shared<Workers>
     /// Numbers given to board views so far.
     serials: u64 = 0
     /// Boards opened since `served` was last told.
@@ -176,7 +176,7 @@ priv fn run_window(config: HomeConfig, move frames: Frames, move first: Option<R
     if list is .Some(known) { previews = .Some(Previews { dir: "${known.home()}/previews", home: model.home_dir() ?? "" }) }
     let system: render.ThemeMode = if mac.system_theme() == .Light { .Light } else { .Dark }
     let loader = std.sync.Shared.new(Loader.new())
-    let pool = std.sync.Shared.new(render.RasterPool.new())
+    let pool = std.sync.Shared.new(Workers.new())
     let servers = std.sync.Channel.unbounded<std.sync.Shared<server.Boards>>()
     let duties = std.sync.Channel.unbounded<Duty>()
     let qa = Qa.new(std.sys.Env.var("NAPKIN_QA_SOCK") ?? "")
@@ -212,14 +212,14 @@ priv fn run_window(config: HomeConfig, move frames: Frames, move first: Option<R
 /// Handles events until the app has to end, with the tasks that work beside the main thread.
 priv fn run_tasks(
     state: u64, qa: Qa, loader: std.sync.Shared<Loader>, previews: Option<Previews>, servers: std.sync.Channel<std.sync.Shared<server.Boards>>,
-    duties: std.sync.Channel<Duty>, pool: std.sync.Shared<render.RasterPool>, served: |BoardServed| -> (),
+    duties: std.sync.Channel<Duty>, pool: std.sync.Shared<Workers>, served: |BoardServed| -> (),
 ) needs { AppHost } {
     scope {
         let loading = fork { load_boards(loader, previews) }
         let listening = fork { qa.listen() }
         let serving = fork { serve_boards(servers) }
         let tending = fork { tend_boards(duties) }
-        let painting = fork { paint_artboards(pool) }
+        let painting = fork { make_images(pool) }
         pump(state, qa, served)
         end(state)
         std.sync.Shared.with(pool, { p => p.close() })

@@ -35,7 +35,7 @@ test "file sizes read as a person writes them" {
 priv fn quiet_view(running: server.CanvasServer) -> BoardView
     needs { mac.Metal, sk.Lib, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { AppError }
 {
-    let pool = std.sync.Shared.new(render.RasterPool.new())
+    let pool = std.sync.Shared.new(Workers.new())
     defer std.sync.Shared.release_with(move pool, { move p => p.release() })
     BoardView.new(running.state, running.url(), .Dark, Links.new(pool), 1)?
 }

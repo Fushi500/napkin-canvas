@@ -63,7 +63,7 @@ fn Scene.play(scene: Scene, mut s: Screens, root: str) -> Result<(), Unexpected>
 fn in_window(root: str, scene: Scene) -> str needs { WindowServices } {
     let list = model.BoardList.at("$root/home")
     let loader = std.sync.Shared.new(Loader.new())
-    let pool = std.sync.Shared.new(render.RasterPool.new())
+    let pool = std.sync.Shared.new(Workers.new())
     let servers = std.sync.Channel.unbounded<std.sync.Shared<server.Boards>>()
     let duties = std.sync.Channel.unbounded<Duty>()
     let s = Screens {

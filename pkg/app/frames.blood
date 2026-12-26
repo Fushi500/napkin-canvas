@@ -70,6 +70,8 @@ pub fn Frames.upload(mut f: Frames, p: render.Painted, mipmapped: bool) -> Optio
         }
     }
 }
+/// Brings a tile to the page of an atlas that has room for it. False when it did not get there.
+pub fn Frames.put_tile(mut f: Frames, w: render.AtlasWrite) -> bool needs { gpu.Metal } { !f.own.is_empty() && w.upload(mut f.own[0]) }
 /// Lets go of what was uploaded and is not among `names`.
 pub fn Frames.keep_only(mut f: Frames, names: Vec<u32>) needs { gpu.Metal } { if !f.own.is_empty() { f.own[0].keep_only(names) } }
 

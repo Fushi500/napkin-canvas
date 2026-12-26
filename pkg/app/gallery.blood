@@ -1,0 +1,406 @@
+/// The images of a board's cards that workers make: a small one of every picture and of every page of a large board,
+/// on the pages of an atlas, and sharp ones of the pictures somebody is close to.
+///
+/// What is on screen comes first, and only a little is asked for at a time: whoever pans on does not wait for
+/// what was on screen before.
+namespace app
+
+/// Tiles asked for at a time: while cards on screen have none, and else for the others.
+priv const TILES_ASKED: u64 = 32
+priv const TILES_AHEAD: u64 = 8
+/// Pages asked for at a time that are drawn larger than their tile.
+priv const PAGES_ASKED: u64 = 4
+/// Tiles brought to the graphics card in one frame, and pages made for them: a new one is 16 MB to clear.
+priv const TILES_PER_FRAME: u64 = 12
+priv const ATLAS_PAGES_PER_FRAME: u64 = 1
+/// What the sharp images of pictures may take.
+priv const SHARP_BYTES: u64 = 128 * 1024 * 1024
+/// How much more of a picture than what is in view is unpacked, as a part of that, so that a small step needs nothing new.
+priv const PART_MARGIN: f32 = 0.25
+
+/// What the window shows of the board.
+@derive(Copy)
+priv struct Look {
+    seen: model.Rect
+    /// Device px for each unit of the board.
+    scale: f32
+    fast: bool
+    /// The Metal device that images go to.
+    device: u64
+}
+
+/// How far a card is. Editions are those of `ArtboardManager.edition`; 0 is none.
+@derive(Copy)
+priv struct CardPhoto {
+    /// Its tile is of this one.
+    shown: u64 = 0
+    /// A worker makes a tile of this one.
+    asked: u64 = 0
+    /// There is no tile of this one, and will not be.
+    given_up: u64 = 0
+    /// A worker lays out the page of this one.
+    page_asked: u64 = 0
+    /// Size of the whole picture; 0 until it is known.
+    w: u32 = 0
+    h: u32 = 0
+    /// The last frame that had it on screen.
+    seen: u64 = 0
+}
+
+/// A card that needs a tile.
+@derive(Copy)
+priv struct Want {
+    at: u64
+    visible: bool
+    /// Squared, from the middle of the view.
+    far: f64
+}
+
+/// Owned by a `BoardView`, on the main thread. It owns its images.
+pub struct Gallery {
+    tiles: render.ThumbAtlas = render.ThumbAtlas.new(false)
+    sharp: render.ArtboardTextures
+    parts: render.ArtboardDetails
+    cards: Map<str, CardPhoto> = Map.new()
+    /// Picture cards whose file cannot be shown.
+    broken: Set<str> = Set.new()
+    /// Names of the thumbnails on disk, by card.
+    kept: Map<str, Vec<str>> = Map.new()
+    /// Tiles, and pages, under way.
+    tiles_flying: u64 = 0
+    pages_flying: u64 = 0
+    frame: u64 = 0
+    /// The thumbnails of cards that are gone were cleared away.
+    tidied: bool = false
+}
+
+pub fn Gallery.new() -> Gallery { Gallery { sharp: render.ArtboardTextures.with_budget(SHARP_BYTES), parts: render.ArtboardDetails.new() } }
+
+/// Gives back every image. They are asked for again when a frame needs them.
+pub fn Gallery.clear(mut g: Gallery, by_cpu: bool) needs { sk.Lib } {
+    g.rest()
+    g.tiles.clear()
+    g.tiles = render.ThumbAtlas.new(by_cpu)
+    g.forget_jobs()
+    for id in g.ids() {
+        let c = g.card(id)
+        c.shown = 0
+        g.cards.insert(id.clone(), c)
+    }
+}
+
+/// Gives back what only someone who is close needs.
+pub fn Gallery.rest(mut g: Gallery) needs { sk.Lib } {
+    g.sharp.clear()
+    g.parts.clear()
+}
+
+/// What is under way goes to nobody.
+pub fn Gallery.forget_jobs(mut g: Gallery) {
+    g.sharp.forget_jobs()
+    g.parts.forget_jobs()
+    g.tiles_flying = 0
+    g.pages_flying = 0
+    for id in g.ids() {
+        let c = g.card(id)
+        c.asked = 0
+        c.page_asked = 0
+        g.cards.insert(id.clone(), c)
+    }
+}
+
+/// The numbers of its textures.
+pub fn Gallery.names(g: Gallery, mut out: Vec<u32>) {
+    g.tiles.page_ids(mut out)
+    g.sharp.names(mut out)
+    g.parts.names(mut out)
+}
+
+fn Gallery.card(g: Gallery, id: str) -> CardPhoto { g.cards.lookup(id) ?? CardPhoto {} }
+
+fn Gallery.ids(g: Gallery) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in g.cards.keys() { out.push(id.clone()) }
+    out
+}
+
+/// Forgets the cards that left the board.
+fn Gallery.keep_cards(mut g: Gallery, manager: ArtboardManager) needs { sk.Lib } {
+    for id in g.ids() {
+        if manager.edition(id) != 0 { continue }
+        g.tiles.remove(id)
+        let _ = g.cards.remove(id)
+        let _ = g.broken.remove(id)
+        let _ = g.kept.remove(id)
+    }
+}
+
+/// Frees the cell of the card that was on screen longest ago. False when all are on screen.
+fn Gallery.make_room(mut g: Gallery) -> bool needs { sk.Lib } {
+    let oldest: Option<str> = .None
+    let seen = g.frame
+    for (id, c) in g.cards.entries() {
+        if c.shown != 0 && c.seen < seen {
+            seen = c.seen
+            oldest = .Some(id.clone())
+        }
+    }
+    let .Some(id) = oldest else { return false }
+    g.tiles.remove(id)
+    let c = g.card(id)
+    c.shown = 0
+    g.cards.insert(id, c)
+    true
+}
+
+/// The image that a card's picture is sharp with, if there is one.
+fn Gallery.sharp_image(g: Gallery, id: str) -> Option<render.SharpImage> {
+    let .Some(whole) = g.sharp.image(id) else { return .None }
+    let c = g.card(id)
+    .Some(render.SharpImage { whole, part: g.parts.detail(id), size: (std.num.max(c.w, 1).to_f32(), std.num.max(c.h, 1).to_f32()) })
+}
+
+// ---- what workers made
+
+/// Takes a few results, tiles to the atlas and textures to the graphics card. Whether more are waiting.
+fn BoardView.collect_photos(mut v: BoardView, mut frames: Frames) -> bool needs { gpu.Metal, sk.Lib } {
+    let (tiles, images, new_pages): (u64, u64, u64) = (0, 0, 0)
+    while tiles < TILES_PER_FRAME && images < render.MAX_UPLOADS_PER_FRAME && new_pages < ATLAS_PAGES_PER_FRAME {
+        let .Some(done) = move std.sync.Shared.with(v.links.pool, { p => p.photos.try_recv() }) else { break }
+        if done.owner != v.serial {
+            done.free()
+            continue
+        }
+        match done.work {
+            .Tile | .Page { .. } => {
+                tiles += 1
+                if v.take_tile(mut frames, move done) { new_pages += 1 }
+            }
+            .Whole(edge) => {
+                images += 1
+                let PhotoDone { id, edition, image, .. } = move done
+                let blit: Option<render.Blit> = if image is .Some(i) { frames.upload(i, true) } else { .None }
+                let _ = v.gallery.sharp.finish(id, edition, edge, blit)
+            }
+            .Part { ticket, .. } => {
+                images += 1
+                let PhotoDone { id, image, .. } = move done
+                let blit: Option<render.Blit> = if image is .Some(i) { frames.upload(i, false) } else { .None }
+                let _ = v.gallery.parts.finish(id, ticket, blit)
+            }
+            .Tidy(_) => {}
+        }
+    }
+    std.sync.Shared.with(v.links.pool, { p => p.photos.has_results() })
+}
+
+/// Returns whether the atlas got another page for it.
+fn BoardView.take_tile(mut v: BoardView, mut frames: Frames, move done: PhotoDone) -> bool needs { gpu.Metal, sk.Lib } {
+    let PhotoDone { id, edition, path, work, tile, image, size, kept, page, error, .. } = move done
+    if image is .Some(i) { i.free() }
+    let c = v.gallery.card(id)
+    let is_page = work is .Page { .. }
+    let laid_out = work is .Page { picture: true, .. }
+    if c.asked == edition {
+        c.asked = 0
+        v.gallery.tiles_flying = v.gallery.tiles_flying.saturating_sub(1)
+    }
+    if laid_out && c.page_asked == edition {
+        c.page_asked = 0
+        v.gallery.pages_flying = v.gallery.pages_flying.saturating_sub(1)
+    }
+    v.gallery.cards.insert(id.clone(), c)
+    let known = v.manager.edition(id) == edition
+    if page is .Some(read) { v.manager.adopt(id, edition, read) }
+    // The card is gone, or its file changed since: another job is or will be asked for.
+    if !known { return false }
+    v.gallery.kept.insert(id.clone(), kept)
+    if !is_page {
+        c.w = size.0
+        c.h = size.1
+    }
+    let new_page = false
+    let placed = false
+    if move tile is .Some(t) {
+        if !v.gallery.tiles.has_room(1) && v.gallery.tiles.get(id).is_none() { let _ = v.gallery.make_room() }
+        if move v.gallery.tiles.place(id, move t) is .Some(put) {
+            let (_, write) = move put
+            new_page = write.is_new_page
+            placed = v.gallery.tiles.is_by_cpu() || frames.put_tile(write)
+        }
+        // What is in its cell is something else.
+        if !placed { v.gallery.tiles.remove(id) }
+    }
+    if placed {
+        c.shown = edition
+        let _ = v.gallery.broken.remove(id)
+        if is_page && v.manager.many && !v.manager.is_editing(id) { v.manager.let_thumbnail_go(id) }
+    } else {
+        c.given_up = edition
+        if error is .Some(why) {
+            v.manager.lost(id, edition, path, why)
+            if !is_page {
+                v.gallery.tiles.remove(id)
+                c.shown = 0
+                let _ = v.gallery.broken.insert(id.clone())
+            }
+        }
+    }
+    v.gallery.cards.insert(id, c)
+    new_page
+}
+
+// ---- what a frame needs
+
+/// Asks the workers for what is missing.
+fn BoardView.ask_photos(mut v: BoardView, look: Look) needs { sk.Lib } {
+    v.gallery.frame += 1
+    let frame = v.gallery.frame
+    let editing = if v.manager.inline_editor is .Some(e) { e.artboard_id.clone() } else { "" }
+    let wants: Vec<Want> = []
+    let whole: Vec<render.TextureRequest> = []
+    let parts: Vec<render.DetailRequest> = []
+    let pages: Set<str> = Set.new()
+    let middle = look.seen.center()
+    for at in 0..v.board.cards.len() {
+        let kind = v.board.cards[at].kind
+        if !(kind is .Image) && !(kind is .Artboard && v.manager.many) { continue }
+        let id = v.board.cards[at].id.clone()
+        let edition = v.manager.edition(id)
+        if edition == 0 { continue }
+        let r = v.board.cards[at].rect()
+        let visible = model.intersects(r, look.seen)
+        let c = v.gallery.card(id)
+        if visible && c.seen != frame {
+            c.seen = frame
+            v.gallery.cards.insert(id.clone(), c)
+        }
+        let tile_w: i32 = if v.gallery.tiles.get(id) is .Some(t) { t.content_w } else { 0 }
+        if kind is .Artboard {
+            if visible {
+                let _ = pages.insert(id.clone())
+                let too_small = r.w.to_f32() * look.scale * render.SHARP_ENOUGH > tile_w.to_f32()
+                if too_small && c.page_asked != edition && c.given_up != edition && v.gallery.pages_flying < PAGES_ASKED && editing != id && v.manager.wants_picture(id) {
+                    if v.ask_page(id, edition, true) { continue }
+                }
+            }
+        } else if c.w > 0 && c.given_up != edition {
+            let size: [u32; 2] = [c.w, c.h]
+            let all = image_place(r, c.w, c.h)
+            let device_w = all.w.to_f32() * look.scale
+            let have = v.gallery.sharp.edge(id)
+            if visible || have.is_some() {
+                let edge: Option<u32> = if visible { render.image_edge_for(device_w, size, tile_w) } else { .None }
+                // On the move any sharp image will do: the next one would be too coarse or too fine again.
+                if look.fast && edge.is_some() && have.is_some() { edge = have }
+                whole.push(render.TextureRequest { id: id.clone(), picture_id: edition, viewport: size, edge })
+            }
+            if visible { parts.push(render.DetailRequest { id: id.clone(), picture_id: edition, need: v.part_needed(id, r, all, size, device_w, look) }) }
+        }
+        if c.shown == edition || c.asked == edition || c.given_up == edition || editing == id { continue }
+        let mid = r.center()
+        wants.push(Want { at, visible, far: (mid.x - middle.x) * (mid.x - middle.x) + (mid.y - middle.y) * (mid.y - middle.y) })
+    }
+    v.ask_tiles(mut wants)
+    for job in v.gallery.sharp.frame(whole) { v.ask_image(whole[job.index].id, whole[job.index].picture_id, .Whole(job.edge), look.device) }
+    for job in v.gallery.parts.frame(parts) {
+        let c = v.gallery.card(parts[job.index].id)
+        v.ask_image(parts[job.index].id, parts[job.index].picture_id, .Part { ticket: job.ticket, source: job.source, size: job.size, whole: (c.w, c.h) }, look.device)
+    }
+    if look.fast { return }
+    v.gallery.sharp.drop_unneeded()
+    v.manager.drop_idle_pictures(pages)
+    if wants.is_empty() && v.gallery.tiles_flying == 0 && v.gallery.pages_flying == 0 { v.tidy_thumbs() }
+}
+
+/// Those on screen first, from the middle outwards.
+fn BoardView.ask_tiles(mut v: BoardView, mut wants: Vec<Want>) needs { sk.Lib } {
+    if wants.is_empty() || v.gallery.tiles_flying >= TILES_ASKED { return }
+    wants.sort_by { a, b => if a.visible != b.visible { if a.visible { .Less } else { .Greater } } else if a.far < b.far { .Less } else if a.far > b.far { .Greater } else { a.at.cmp(b.at) } }
+    for want in wants {
+        if v.gallery.tiles_flying >= (if want.visible { TILES_ASKED } else { TILES_AHEAD }) { return }
+        let id = v.board.cards[want.at].id.clone()
+        // What is off screen takes no room from anybody.
+        if !v.gallery.tiles.has_room(v.gallery.tiles_flying + 1) && v.gallery.tiles.get(id).is_none() { if !want.visible || !v.gallery.make_room() { return } }
+        let edition = v.manager.edition(id)
+        if v.board.cards[want.at].kind is .Artboard {
+            let _ = v.ask_page(id, edition, false)
+            continue
+        }
+        let .Some(path) = v.manager.image_path(id) else { continue }
+        if v.ask(id, edition, path, .Tile, 0) { v.note_asked(id, edition) }
+    }
+}
+
+fn BoardView.note_asked(mut v: BoardView, id: str, edition: u64) {
+    let c = v.gallery.card(id)
+    if c.asked == 0 { v.gallery.tiles_flying += 1 }
+    c.asked = edition
+    v.gallery.cards.insert(id.clone(), c)
+}
+
+/// Asks for the tile of a page, and with `picture` for the page too.
+fn BoardView.ask_page(mut v: BoardView, id: str, edition: u64, picture: bool) -> bool {
+    let .Some(path) = v.manager.doc_path(id) else { return false }
+    let .Some(card) = v.board.card(id) else { return false }
+    let viewport = card.viewport_or_default()
+    if !v.ask(id, edition, path, .Page { viewport, picture }, 0) { return false }
+    let c = v.gallery.card(id)
+    if picture {
+        if c.page_asked == 0 { v.gallery.pages_flying += 1 }
+        c.page_asked = edition
+        v.gallery.cards.insert(id.clone(), c)
+        // It brings the tile too.
+        if c.shown == edition || c.asked == edition { return true }
+    }
+    v.note_asked(id, edition)
+    true
+}
+
+fn BoardView.ask_image(v: BoardView, id: str, edition: u64, work: PhotoWork, device: u64) {
+    let .Some(path) = v.manager.image_path(id) else { return }
+    let _ = v.ask(id, edition, path, work, device)
+}
+
+fn BoardView.ask(v: BoardView, id: str, edition: u64, path: str, work: PhotoWork, device: u64) -> bool {
+    let job = PhotoJob { owner: v.serial, id: id.clone(), edition, path: path.clone(), work: work.clone(), data_dir: v.data_dir.clone(), folder: v.folder.clone(), device }
+    std.sync.Shared.with(v.links.pool, { p => p.photos.submit(job.clone()) })
+}
+
+/// Once, when every card has its tile: before that nobody knows which thumbnails are needed.
+fn BoardView.tidy_thumbs(mut v: BoardView) {
+    if v.gallery.tidied || v.gallery.kept.is_empty() { return }
+    v.gallery.tidied = true
+    let live: Set<str> = Set.new()
+    for (_, names) in v.gallery.kept.entries() { for name in names { let _ = live.insert(name.clone()) } }
+    let _ = v.ask("", 0, "", .Tidy(live), 0)
+}
+
+/// What of a picture has to be there in more detail than its largest texture has.
+fn BoardView.part_needed(v: BoardView, id: str, r: model.Rect, all: model.Rect, size: [u32; 2], device_w: f32, look: Look) -> render.DetailNeed {
+    let most = render.IMAGE_EDGES[render.IMAGE_EDGES.len() - 1]
+    if std.num.max(size[0], size[1]) <= most || device_w * render.SHARP_ENOUGH <= render.texture_size(size, most).0.to_f32() { return .Nothing }
+    if look.fast { return .Keep }
+    // There are no more pixels than the picture has.
+    let scale = std.f32.min(device_w / size[0].to_f32(), 1.0)
+    let per_world = size[0].to_f64() / all.w
+    let left = ((std.f64.max(look.seen.x, r.x) - all.x) * per_world).to_f32()
+    let top = ((std.f64.max(look.seen.y, r.y) - all.y) * per_world).to_f32()
+    let right = ((std.f64.min(look.seen.right(), r.right()) - all.x) * per_world).to_f32()
+    let bottom = ((std.f64.min(look.seen.bottom(), r.bottom()) - all.y) * per_world).to_f32()
+    if v.gallery.parts.detail(id) is .Some(d) {
+        let s = d.source
+        if d.scale >= scale * render.SHARP_ENOUGH && s.x <= left + 0.5 && s.y <= top + 0.5 && s.x + s.w >= right - 0.5 && s.y + s.h >= bottom - 0.5 { return .Sharp { source: s, scale: d.scale } }
+    }
+    let (mx, my) = ((right - left) * PART_MARGIN, (bottom - top) * PART_MARGIN)
+    let (x, y) = (std.f32.max(left - mx, 0.0).floor(), std.f32.max(top - my, 0.0).floor())
+    let (w, h) = (std.f32.min(right + mx, size[0].to_f32()).ceil() - x, std.f32.min(bottom + my, size[1].to_f32()).ceil() - y)
+    .Sharp { source: sk.Rect { x, y, w, h }, scale }
+}
+
+/// Where all of a picture lies whose middle covers `r`.
+priv fn image_place(r: model.Rect, w: u32, h: u32) -> model.Rect {
+    let k = std.f64.max(r.w / w.to_f64(), r.h / h.to_f64())
+    let (all_w, all_h) = (w.to_f64() * k, h.to_f64() * k)
+    model.Rect.new(r.x + (r.w - all_w) / 2.0, r.y + (r.h - all_h) / 2.0, all_w, all_h)
+}
