@@ -16,7 +16,7 @@ Written in Blood, in `pkg/`: the HTML parser, CSS, fonts, text, page layout, SVG
 Three things come from outside:
 
 - **The system** (`pkg/sk`): numbers that threads share, memory given back and, on macOS, where words are hyphenated. A few lines of C (`pkg/sk/native/shared.c`), because Blood has no variables that belong to the whole process, and calls of CoreFoundation.
-- **AppKit and Metal** (`pkg/mac`): the window, input events, input methods, menus, dialogs, the clipboard, and Metal in small calls. All of it is Blood that sends messages through the Objective-C runtime.
+- **AppKit and Metal** (`pkg/mac`): the window, input events, input methods, menus, dialogs, the clipboard, and Metal in small calls. All of it is Blood that sends messages through the Objective-C runtime. Beside them is ImageIO, the system's reader of picture files, for image cards alone: pictures in pages are read by `pix` on every system.
 - **Packages that come with Blood**: `brotli`, `image`, and `watch` with `walk` for changes in folders.
 
 There is no other library in the program. HTTPS requests that the program itself makes (Google Fonts, a remote server) go through the system's `curl`.
@@ -39,7 +39,7 @@ From the bottom up. A package may use only those above it in this table.
 | `fontfiles` | Where the system keeps its font files |
 | `ras` | Turns `gfx` drawings into pixels on the CPU: screenshots, previews, the pictures in PDFs, and what `gpu` cannot draw |
 | `sk` | What the system is asked for, as above, and images that threads share and count |
-| `mac` | AppKit and Metal, as above |
+| `mac` | AppKit and Metal, as above, and `ImageIo`, which reads the files of image cards, HEIC, AVIF and TIFF among them. On Linux it reads nothing, and `pix` does |
 | `txt` | Lines of text: fonts and fallback, bidirectional text, line breaking, inline boxes and decorations |
 | `shot` | Pictures as pixels: which photos, fonts and glyphs `ras` needs for one, and what it keeps for the next |
 | `layout` | Boxes: block, float, inline, flex, grid, table, columns, positioned, formulas, and scroll areas |
@@ -49,12 +49,12 @@ From the bottom up. A package may use only those above it in this table.
 | `gpu` | Plays `gfx` drawings on the graphics card with Metal, for the window: shapes with exact edges, letters from textures, paths from masks. What it has no way to draw, the CPU draws once. When it fails three times in a row, or cannot be used on a device, the CPU draws the whole window with `ras` until the program ends. `NAPKIN_GPU` tries that out: `cpu`, or `refuse`, which has `gpu` fail every time |
 | `pdfw` | Writes PDF: pages, paths, gradients, masks, images and font subsets, straight from memory to the file. Uses `gfx`, `ot` and `ras`, no foreign code |
 | `pdf` | Makes a PDF smaller (`lossless`, `share`) |
-| `render` | The picture and texture caches, PNG and PDF export, and all of the interface: the board, tool bars, panels and the home screen |
+| `render` | The picture and texture caches, `ThumbAtlas` (small previews of many cards on textures they share), PNG and PDF export, and all of the interface: the board, tool bars, panels and the home screen |
 | `watcher` | Finds artboards in a folder and reports changes, and tells the program's own writes from outside ones |
 | `web` | HTTP and SSE: connections, limits, streams |
 | `server` | Every operation an agent or the Web UI can call, presence, events and long polls, and the Web UI's files |
 | `mcp` | The stdio MCP bridge: tool names, schemas, descriptions and the `initialize` instructions |
-| `app` | The macOS app: event loop, input, Edit mode, home screen, saving, Metal frames |
+| `app` | The macOS app: event loop, input, Edit mode, home screen, saving, Metal frames, and `ThumbDiskCache` (the previews of a board's cards in `.canvas-data/thumbs`) |
 | `napkin` | The `napkin` binary and its commands |
 | `reftest` | A development tool: compares pairs of pages by their pixels, for `tools/wpt.py` and `tools/pages.py` |
 
@@ -67,6 +67,8 @@ The specifications are the design, and Chrome is the judge where they leave room
 What the packages of the engine share is in `types.blood` of `css`, `txt`, `layout` and `vg`, and the functions they call in `api.blood` (in `paint`, `paint.blood`). Pictures and images are counted, and whoever is said to own one frees it; a document is given back with `free`.
 
 `render.ArtboardCache` keeps a picture for each artboard, a small texture for the zoomed-out board, and full-size textures for the ones on screen. In the app, worker threads paint textures and the thread that draws frames only places them.
+
+A board can have hundreds of cards in view, each a few dozen pixels wide. Their previews lie together on a few large textures (`render.ThumbAtlas`), so that the graphics card draws all that are on one of them with one call. `app.ThumbDiskCache` keeps the same previews in the board's folder, each under a name made from the path and the state of the file it shows. A preview that is missing, damaged or out of date is made again.
 
 ### Text that runs down, and columns
 
@@ -96,5 +98,5 @@ Operations: `boards.list`, `board.use`, `board.get`, `card.add`, `card.update`, 
 
 - `shell` is the event loop and the one window. `Screens` holds the tabs and lends the window to the board in front, the picker or the home screen. `tabs` opens, closes and restores boards, and `strip` is the row of tabs. A board in the back goes on watching and saving; after 20 seconds it gives back its textures, so ten boards do not cost ten times the memory. `model.TabList` keeps the tabs for the next start. One window at a time holds it, and after two starts that ended early the tabs stay closed.
 - `home` is the home screen, and the picker over a board. A loader thread is the only thing that touches boards' folders, so a slow disk or a macOS permission prompt never holds up a frame.
-- `previews` keeps one PNG per board in `~/.napkin/previews`, remade when an artboard or a file it loads changes. Nothing is written into the boards' folders.
+- `previews` keeps one PNG per board in `~/.napkin/previews`, remade when an artboard or a file it loads changes. These are the pictures on the home screen, and none of them is written into a board's folder.
 - `input` turns pointer and keyboard events into changes, and `edit_mode` turns those inside an artboard into patches of its file.
