@@ -436,17 +436,20 @@ test "a pool that is closed does nothing more" {
 
 test "of more sharp images than fit all are made less sharp" {
     let whole: Vec<render.TextureRequest> = []
-    for i in 0..14u64 { whole.push(render.TextureRequest { id: "$i", picture_id: 1, viewport: [4000, 3000], edge: if i == 0 { .Some(512) } else { .Some(2048) } }) }
+    for i in 0..18u64 { whole.push(render.TextureRequest { id: "$i", picture_id: 1, viewport: [4000, 3000], edge: if i == 0 { .Some(512) } else { .Some(2048) } }) }
     fit_edges(mut whole, false)
     assert whole[0].edge == .Some(512)
     for r in whole[1..] { assert r.edge == .Some(1024) }
     // The one that is being zoomed in to stays as it is
     whole[0] = render.TextureRequest { id: "0", picture_id: 1, viewport: [6000, 4000], edge: .Some(6000) }
-    for i in 1..14u64 { whole[i].edge = .Some(2048) }
+    for i in 1..18u64 { whole[i].edge = .Some(2048) }
     fit_edges(mut whole, true)
     assert whole[0].edge == .Some(6000)
     for r in whole[1..] { assert r.edge == .Some(1024) }
     whole.truncate(5)
+    whole[1].edge = .Some(4096)
+    fit_edges(mut whole, true)
+    assert whole[0].edge == .Some(6000) && whole[1].edge == .Some(2048)
     for i in 0..5u64 { whole[i].edge = .Some(2048) }
     fit_edges(mut whole, false)
     for r in whole { assert r.edge == .Some(2048) }

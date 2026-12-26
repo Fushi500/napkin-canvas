@@ -13,8 +13,8 @@ priv const PAGES_ASKED: u64 = 4
 /// Tiles brought to the graphics card in one frame, and pages made for them: a new one is 16 MB to clear.
 priv const TILES_PER_FRAME: u64 = 12
 priv const ATLAS_PAGES_PER_FRAME: u64 = 1
-/// What the sharp images of pictures may take: one of `render.OWN_PX` with its mipmaps, and the smaller one it replaces.
-priv const SHARP_BYTES: u64 = 192 * 1024 * 1024
+/// What the sharp images of pictures may take: one of `render.OWN_PX` with its mipmaps, and those around it.
+priv const SHARP_BYTES: u64 = 256 * 1024 * 1024
 /// A board with more pictures than this has small tiles for all of them, and large ones only for those that are drawn
 /// larger. These take no more than so many pages.
 priv const MOST_LARGE: u64 = 512
@@ -102,7 +102,7 @@ pub struct Gallery {
     tidied: bool = false
 }
 
-pub fn Gallery.new() -> Gallery { Gallery { sharp: render.ArtboardTextures.with_budget(SHARP_BYTES), parts: render.ArtboardDetails.new() } }
+pub fn Gallery.new() -> Gallery { Gallery { sharp: render.ArtboardTextures.of_photos(SHARP_BYTES), parts: render.ArtboardDetails.new() } }
 
 /// Gives back every image. They are asked for again when a frame needs them.
 pub fn Gallery.clear(mut g: Gallery, by_cpu: bool) needs { sk.Lib } {
@@ -456,8 +456,13 @@ fn BoardView.ask_photos(mut v: BoardView, look: Look) needs { sk.Lib } {
     }
     v.ask_tiles(mut wants)
     near.sort_by { a, b => if a.far < b.far { .Less } else if a.far > b.far { .Greater } else { a.want.id.cmp(b.want.id) } }
+    let into = near.len() > 0 && near[0].far < 0.0
+    // Unpacked beside others it takes half as long again: they wait for it with what they have.
+    if into && (v.gallery.sharp.edge(near[0].want.id) ?? 0) < (near[0].want.edge ?? 0) {
+        for i in 1..near.len() { near[i].want.edge = v.gallery.sharp.edge(near[i].want.id) }
+    }
     let whole: Vec<render.TextureRequest> = near.map({ n => n.want.clone() })
-    fit_edges(mut whole, near.len() > 0 && near[0].far < 0.0)
+    fit_edges(mut whole, into)
     for job in v.gallery.sharp.frame(whole) { v.ask_image(whole[job.index].id, whole[job.index].picture_id, .Whole(job.edge), look.device) }
     let parts: Vec<render.DetailRequest> = []
     for i in 0..near.len() {
@@ -479,6 +484,8 @@ fn BoardView.ask_photos(mut v: BoardView, look: Look) needs { sk.Lib } {
 priv fn fit_edges(mut whole: Vec<render.TextureRequest>, spare_first: bool) {
     let most = render.IMAGE_EDGES.len()
     let from: u64 = if spare_first { 1 } else { 0 }
+    // Those around it leave the window or stay small, whatever they would need at the end of the way.
+    for i in from..whole.len() { if spare_first && whole[i].edge is .Some(edge) && edge > render.IMAGE_EDGES[2] { whole[i].edge = .Some(render.IMAGE_EDGES[2]) } }
     while most > 0 {
         let sum: u64 = 0
         for r in whole { if r.edge is .Some(edge) { sum += render.texture_bytes(r.viewport, edge) } }
