@@ -387,17 +387,24 @@ pub fn clipboard_files() -> Vec<str> needs { Sys } {
     let out: Vec<str> = []
     if std.os.target() is .MacOs {
         let pool = Kit.pool_push()
-        if Kit.find(clipboard(), sel(c"pasteboardItems")) is .Some(items) {
-            for i in 0..Kit.u64_of(items, sel(c"count")) {
-                let item = Kit.get_u64(items, sel(c"objectAtIndex:"), i)
-                let Some(said) = Kit.find_obj(item, sel(c"stringForType:"), ns("public.file-url")) else { continue }
-                let Some(url) = Kit.find_obj(Kit.ns_url(), sel(c"URLWithString:"), said) else { continue }
-                // Finder names a file by its number.
-                let path = text_of(Kit.find(Kit.find(url, sel(c"filePathURL")) ?? url, sel(c"path")))
-                if !path.is_empty() { out.push(move path) }
-            }
-        }
+        out = files_on(clipboard())
         Kit.pool_pop(pool)
+    }
+    out
+}
+
+/// The paths of the files on a pasteboard: the clipboard, or what is being dragged. In the pool of the caller.
+fn files_on(board: Obj) -> Vec<str> needs { Kit } {
+    let out: Vec<str> = []
+    if Kit.find(board, sel(c"pasteboardItems")) is .Some(items) {
+        for i in 0..Kit.u64_of(items, sel(c"count")) {
+            let item = Kit.get_u64(items, sel(c"objectAtIndex:"), i)
+            let Some(said) = Kit.find_obj(item, sel(c"stringForType:"), ns("public.file-url")) else { continue }
+            let Some(url) = Kit.find_obj(Kit.ns_url(), sel(c"URLWithString:"), said) else { continue }
+            // Finder names a file by its number.
+            let path = text_of(Kit.find(Kit.find(url, sel(c"filePathURL")) ?? url, sel(c"path")))
+            if !path.is_empty() { out.push(move path) }
+        }
     }
     out
 }

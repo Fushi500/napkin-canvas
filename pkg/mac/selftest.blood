@@ -382,6 +382,39 @@ priv fn check_copies(mut report: Report) needs { mac.Sys, std.sys.Stdio } {
     check(mut report, "a picture takes the cards away", mac.clipboard_napkin() is .None, "")
 }
 
+/// What is waiting for `next_event`, which gives nothing without a window.
+priv fn waiting() -> Vec<str> needs { mac.Sys } {
+    let queue = mac.with_shell({ s => std.mem.take(mut s.queue) })
+    let lines: Vec<str> = []
+    for q in queue {
+        lines.push(event_json(q.event))
+    }
+    lines
+}
+
+priv fn check_drops(mut report: Report, target: mac.Obj) needs { mac.Sys, SelfTest, std.sys.Stdio } {
+    check(mut report, "files are let in", takes_files(target), "")
+    let file = "/System/Library/CoreServices/SystemVersion.plist"
+    copy_file(file)
+    let _ = waiting()
+    let (x, y) = pointer_in(target, 100.0, 50.0)
+    let over = "{\"event\":\"FilesHovered\",\"x\":$x,\"y\":$y,\"count\":1}"
+    let (entered, moved) = drag_past(target, 100.0, 50.0)
+    let past = joined(waiting())
+    let left = "{\"event\":\"FilesHoverLeft\"}"
+    check(mut report, "files dragged past", entered == 1 && moved == 1 && past == " $over $over $left", past)
+    let taken = drop_on(target, 100.0, 50.0)
+    let landed = joined(waiting())
+    let dropped = "{\"event\":\"FilesDropped\",\"x\":$x,\"y\":$y,\"paths\":[\"$file\"]}"
+    check(mut report, "files dropped", taken && landed == " $over $dropped", landed)
+
+    let _ = mac.set_clipboard("text")
+    let (answer, _) = drag_past(target, 100.0, 50.0)
+    let refused = !drop_on(target, 100.0, 50.0)
+    let silent = joined(waiting())
+    check(mut report, "text is not dropped", answer == 0 && refused && silent.is_empty(), silent)
+}
+
 // These two need no window, so CI runs them. The rest of this file runs by hand.
 test "where there is no AppKit nothing is copied" {
     if std.os.target() is .MacOs { return }
@@ -391,7 +424,7 @@ test "where there is no AppKit nothing is copied" {
 }
 
 // One test, because tests may run at once and there is one state behind all of these.
-test "pictures, files and cards go on and off the clipboard" {
+test "pictures, files and cards go on and off the clipboard, and files are dropped" {
     if std.os.target() is .MacOs {
         provide { std.sys.Host, mac.Sys, SelfTest } {
             mac.use_pasteboard("napkin.mac.tests")
@@ -399,7 +432,10 @@ test "pictures, files and cards go on and off the clipboard" {
             let report = Report { passed: 0, failed: 0 }
             check_pictures(mut report)
             check_copies(mut report)
-            assert report.failed == 0 && report.passed == 11
+            let target = loose_view()
+            check_drops(mut report, target)
+            mac.let_go(.Some(target))
+            assert report.failed == 0 && report.passed == 15
         }
     }
 }
@@ -422,6 +458,7 @@ priv fn check_app(mut report: Report) needs { mac.Sys, SelfTest, std.sys.Stdio }
 
     check_pictures(mut report)
     check_copies(mut report)
+    check_drops(mut report, view())
 
     mac.set_title("mac demo — проверка")
     let icons: [mac.CursorIcon] = [
