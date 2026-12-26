@@ -14,10 +14,10 @@ pub const ATLAS_PAD: i32 = 4
 pub const ATLAS_MAX_CONTENT: i32 = 248
 /// 340 MB on the graphics card. Images beyond these pages get none.
 pub const ATLAS_MAX_PAGES: u64 = 16
-
-priv const CELLS_ACROSS: u32 = 8
-/// One bit for each cell.
-priv const ALL_FREE: u64 = std.u64.MAX
+/// The same for a board with so many cards that each is small when all are in view: a page has four times as many
+/// cells, and a thousand cards take 90 MB.
+pub const ATLAS_SMALL_CELL: i32 = 128
+pub const ATLAS_SMALL_CONTENT: i32 = 120
 
 /// Where an image is to be read.
 @derive(Copy, Eq, Show)
@@ -69,20 +69,25 @@ pub struct PreparedTile {
 }
 
 /// The size an image of `w * h` px has in a cell. One painted at this size is not scaled again.
-pub fn atlas_content_size(w: i32, h: i32) -> (i32, i32) {
+pub fn atlas_content_size(w: i32, h: i32) -> (i32, i32) { content_size(w, h, ATLAS_MAX_CONTENT) }
+priv fn content_size(w: i32, h: i32, edge: i32) -> (i32, i32) {
     let long = std.num.max(w, h).to_i64()
-    let most = ATLAS_MAX_CONTENT.to_i64()
+    let most = edge.to_i64()
     if long <= most { return (w, h) }
     (shorter(w, most, long), shorter(h, most, long))
 }
+/// Width of an image of `w * h` px in a small cell.
+pub fn small_tile_width(w: i32, h: i32) -> i32 { content_size(w, h, ATLAS_SMALL_CONTENT).0 }
 /// Of a side of 1 px or more something is left.
 priv fn shorter(side: i32, most: i64, long: i64) -> i32 { std.num.max((side.to_i64() * most + long / 2) / long, 1).to_i32() }
 
 /// Scales premultiplied pixels to fit a cell and repeats their edges. For any thread. `None` when they are not
 /// `w * h` or cannot be scaled.
-pub fn prepare_tile(w: i32, h: i32, bgra: [u8]) -> Option<PreparedTile> {
+pub fn prepare_tile(w: i32, h: i32, bgra: [u8]) -> Option<PreparedTile> { prepare_tile_within(w, h, bgra, ATLAS_MAX_CONTENT) }
+/// The same with its longest side at most `edge`: `ATLAS_SMALL_CONTENT` for a `ThumbAtlas.new_small`.
+pub fn prepare_tile_within(w: i32, h: i32, bgra: [u8], edge: i32) -> Option<PreparedTile> {
     if w <= 0 || h <= 0 || bgra.len() != w.to_u64() * h.to_u64() * 4 { return .None }
-    let (cw, ch) = atlas_content_size(w, h)
+    let (cw, ch) = content_size(w, h, std.num.clamp(edge, 1, ATLAS_MAX_CONTENT))
     if cw == w && ch == h { return .Some(padded(cw, ch, bgra)) }
     let .Some(small) = shrunk(w, h, bgra, cw, ch) else { return .None }
     .Some(padded(cw, ch, small))
@@ -125,7 +130,12 @@ priv fn shrunk(w: i32, h: i32, bgra: [u8], cw: i32, ch: i32) -> Option<Vec<u8>> 
 }
 
 @derive(Copy)
-priv struct AtlasPage { id: u32, free: u64 = ALL_FREE }
+priv struct AtlasPage {
+    id: u32
+    /// One bit for each cell, and how many are set.
+    free: [u64; 4]
+    left: u64
+}
 @derive(Copy)
 priv struct AtlasEntry { slot: AtlasSlot, page: u32, cell: u32 }
 
@@ -136,10 +146,17 @@ pub struct ThumbAtlas {
     priv entries: Map<str, AtlasEntry> = Map.new()
     /// Whoever draws has no shared pages, so each image is kept by itself.
     priv by_cpu: bool = false
+    priv cell: i32 = ATLAS_CELL
+    priv most_pages: u64 = ATLAS_MAX_PAGES
 }
 
 /// `by_cpu` when no graphics card draws: `AtlasWrite`s are then for nobody.
 pub fn ThumbAtlas.new(by_cpu: bool) -> ThumbAtlas { ThumbAtlas { by_cpu } }
+/// With small cells, for tiles of `prepare_tile_within`.
+pub fn ThumbAtlas.new_small(by_cpu: bool) -> ThumbAtlas { ThumbAtlas { by_cpu, cell: ATLAS_SMALL_CELL } }
+/// Has it take no more than this many pages from now on. Those it has beyond that stay until they are empty.
+pub fn ThumbAtlas.limit_pages(mut a: ThumbAtlas, most: u64) { a.most_pages = std.num.min(most, ATLAS_MAX_PAGES) }
+priv fn ThumbAtlas.across(a: ThumbAtlas) -> u64 { (ATLAS_PAGE_SIDE / a.cell).to_u64() }
 
 /// Prepares and places an image. A key that has a cell keeps it, for the new image. `None`, and nothing changed, when
 /// `prepare_tile` has none or all pages are full.
@@ -147,15 +164,17 @@ pub fn ThumbAtlas.put(mut a: ThumbAtlas, key: str, w: i32, h: i32, bgra: [u8]) -
     let .Some(t) = prepare_tile(w, h, bgra) else { return .None }
     a.place(key, move t)
 }
-/// `put` for a tile that a worker prepared.
+/// `put` for a tile that a worker prepared. `None` too when it is larger than a cell.
 pub fn ThumbAtlas.place(mut a: ThumbAtlas, key: str, move t: PreparedTile) -> Option<(AtlasSlot, AtlasWrite)> needs { sk.Lib } {
+    if t.w > a.cell || t.h > a.cell { return .None }
     let old = a.entries.lookup(key)
     let (page, cell, is_new_page) = if old is .Some(e) { (e.page, e.cell, false) } else {
         let .Some(found) = a.claim() else { return .None }
         found
     }
-    let x = (cell % CELLS_ACROSS).to_i32() * ATLAS_CELL
-    let y = (cell / CELLS_ACROSS).to_i32() * ATLAS_CELL
+    let across = a.across().to_u32()
+    let x = (cell % across).to_i32() * a.cell
+    let y = (cell / across).to_i32() * a.cell
     let (cw, ch) = (t.content_w, t.content_h)
     let slot = AtlasSlot {
         page: gfx.Image { id: page, w: ATLAS_PAGE_SIDE, h: ATLAS_PAGE_SIDE },
@@ -174,16 +193,22 @@ pub fn ThumbAtlas.place(mut a: ThumbAtlas, key: str, move t: PreparedTile) -> Op
 priv fn ThumbAtlas.claim(mut a: ThumbAtlas) -> Option<(u32, u32, bool)> needs { sk.Lib } {
     let at = a.pages.len()
     for i in 0..a.pages.len() {
-        let free = std.u64.popcount(a.pages[i].free)
-        if free > 0 && (at == a.pages.len() || free < std.u64.popcount(a.pages[at].free)) { at = i }
+        let left = a.pages[i].left
+        if left > 0 && (at == a.pages.len() || left < a.pages[at].left) { at = i }
     }
     let is_new = at == a.pages.len()
     if is_new {
-        if at >= ATLAS_MAX_PAGES { return .None }
-        a.pages.push(AtlasPage { id: sk.new_name() })
+        if at >= a.most_pages { return .None }
+        let cells = a.across() * a.across()
+        let free: [u64; 4] = [0; 4]
+        for i in 0..cells / 64 { free[i] = std.u64.MAX }
+        a.pages.push(AtlasPage { id: sk.new_name(), free, left: cells })
     }
-    let cell = std.u64.trailing_zeros(a.pages[at].free)
-    a.pages[at].free = std.u64.clear_lowest(a.pages[at].free)
+    let word: u64 = 0
+    while a.pages[at].free[word] == 0 { word += 1 }
+    let cell = word * 64 + std.u64.trailing_zeros(a.pages[at].free[word])
+    a.pages[at].free[word] = std.u64.clear_lowest(a.pages[at].free[word])
+    a.pages[at].left -= 1
     .Some((a.pages[at].id, cell.to_u32(), is_new))
 }
 
@@ -194,8 +219,9 @@ pub fn ThumbAtlas.remove(mut a: ThumbAtlas, key: str) needs { sk.Lib } {
     let .Some(e) = a.entries.remove(key) else { return }
     e.slot.blit().free()
     let .Some(i) = a.pages.find_index({ p => p.id == e.page }) else { return }
-    a.pages[i].free |= 1u64 << e.cell
-    if a.pages[i].free == ALL_FREE { let _ = a.pages.try_remove(i) }
+    a.pages[i].free[(e.cell / 64).to_u64()] |= 1u64 << e.cell % 64
+    a.pages[i].left += 1
+    if a.pages[i].left == a.across() * a.across() { let _ = a.pages.try_remove(i) }
 }
 pub fn ThumbAtlas.clear(mut a: ThumbAtlas) needs { sk.Lib } {
     for e in a.entries.values_view() { e.slot.blit().free() }
@@ -204,7 +230,7 @@ pub fn ThumbAtlas.clear(mut a: ThumbAtlas) needs { sk.Lib } {
 }
 
 /// Whether `more` keys without a cell would get one.
-pub fn ThumbAtlas.has_room(a: ThumbAtlas, more: u64) -> bool { a.entries.len() + more <= ATLAS_MAX_PAGES * (CELLS_ACROSS * CELLS_ACROSS).to_u64() }
+pub fn ThumbAtlas.has_room(a: ThumbAtlas, more: u64) -> bool { a.entries.len() + more <= a.most_pages * a.across() * a.across() }
 pub fn ThumbAtlas.is_by_cpu(a: ThumbAtlas) -> bool { a.by_cpu }
 
 /// Adds the numbers of the pages, for `gpu.Gpu.keep_only`.

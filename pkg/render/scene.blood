@@ -178,6 +178,8 @@ pub struct SceneState {
     /// Small images of image cards and artboards by card id, on pages they share. They serve until something
     /// sharper is there.
     pub tiles: Option<view ThumbAtlas> = .None
+    /// Larger ones of some of these cards, drawn in their place.
+    pub large_tiles: Option<view ThumbAtlas> = .None
     /// Whole images of image cards drawn larger than their tile, and of those drawn larger still the part in view.
     /// `.Some` (even when empty) says that images are unpacked in the background: a card without one waits for it,
     /// unless it is among `broken_images`.
@@ -590,7 +592,7 @@ priv fn draw_artboard_content(f: SceneFrame, mut c: gfx.Canvas, mut ui: Ui, card
     let picture: sk.Recorded = f.s.artboard_pictures.lookup(card.id) ?? sk.NO_RECORDED
     let image: Blit = f.s.artboard_images.lookup(card.id) ?? NO_BLIT
     let inline_here: bool = f.s.inline_editor is .Some(e) && e.artboard_id == card.id
-    let tile: Option<AtlasSlot> = if image.image.is_none() && !inline_here && f.s.tiles is .Some(tiles) { tiles.get(card.id) } else { .None }
+    let tile: Option<AtlasSlot> = if image.image.is_none() && !inline_here { tile_of(f, card.id) } else { .None }
     let have: i32 = if tile is .Some(t) { t.content_w } else { image.image.w }
     if have > 0 {
         let blit: bool = picture.is_none()
@@ -778,8 +780,14 @@ priv fn draw_image_cards(f: SceneFrame, mut c: gfx.Canvas, mut ui: Ui, visible: 
     }
 }
 
+/// The largest tile of a card.
+priv fn tile_of(f: SceneFrame, id: str) -> Option<AtlasSlot> {
+    if f.s.large_tiles is .Some(tiles) && tiles.get(id) is .Some(tile) { return .Some(tile) }
+    if f.s.tiles is .Some(tiles) { tiles.get(id) } else { .None }
+}
+
 /// The page of the atlas that has the card's tile, or 0.
-priv fn tile_page(f: SceneFrame, id: str) -> u32 { if f.s.tiles is .Some(tiles) && tiles.get(id) is .Some(tile) { tile.page.id } else { 0 } }
+priv fn tile_page(f: SceneFrame, id: str) -> u32 { if tile_of(f, id) is .Some(tile) { tile.page.id } else { 0 } }
 
 /// Where the layer that begins at `from` ends.
 priv fn layer_end(spots: [CardSpot], from: u64) -> u64 {
@@ -874,7 +882,7 @@ priv fn draw_image_face(f: SceneFrame, mut c: gfx.Canvas, mut ui: Ui, id: str, r
         return
     }
     let .Some(picture) = f.s.card_images.get_view(id) else {
-        if f.s.tiles is .Some(tiles) && tiles.get(id) is .Some(tile) {
+        if tile_of(f, id) is .Some(tile) {
             put_rrect(mut c, r, radius, tile.paint(ui.show(tile.blit()), covering(tile.content_w.to_f32(), tile.content_h.to_f32(), r)))
         } else if f.s.sharp_images.is_none() || (f.s.broken_images is .Some(broken) && broken.contains(id)) { draw_image_placeholder(f, mut c, r, radius) }
         return

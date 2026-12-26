@@ -112,6 +112,32 @@ test "the pages have a limit" {
     }
 }
 
+test "a thousand small tiles share four pages" {
+    provide { sk.Lib } {
+        let a = ThumbAtlas.new_small(false)
+        let (px, keys) = (plain_px(300, 200, 0xff102030), thumb_keys(0, 1000))
+        let taken: Set<(u32, i32, i32)> = Set.new()
+        for k in keys {
+            let .Some(t) = prepare_tile_within(300, 200, px, ATLAS_SMALL_CONTENT) else { assert false; return }
+            let .Some((s, w)) = a.place(k, move t) else { assert false; return }
+            assert (s.content_w, s.content_h) == (120, 80) && small_tile_width(300, 200) == 120
+            assert w.x % ATLAS_SMALL_CELL == 0 && w.y % ATLAS_SMALL_CELL == 0 && w.x + w.w <= 2048 && w.y + w.h <= 2048 && w.w <= ATLAS_SMALL_CELL
+            assert taken.insert((w.page_id, w.x, w.y))
+        }
+        assert a.page_count() == 4 && a.bytes() < 90 * 1024 * 1024
+        // One made for the usual cells does not fit, and what is there stays.
+        assert a.put("card-1", 300, 200, px).is_none() && a.get("card-1").is_some()
+        for k in keys { a.remove(k) }
+        assert a.page_count() == 0
+
+        // With fewer pages allowed than there are, none is added.
+        let few = ThumbAtlas.new(false)
+        for k in thumb_keys(0, 128) { assert few.has_room(1) && few.put(k, 1, 1, plain_px(1, 1, 7)).is_some() }
+        few.limit_pages(1)
+        assert !few.has_room(0) && few.put("more", 1, 1, plain_px(1, 1, 7)).is_none() && few.slot_count() == 128
+    }
+}
+
 test "images keep their shape and are not made larger" {
     for (w, h, cw, ch) in [(1920i32, 1080i32, 248i32, 140i32), (1080, 1920, 140, 248), (248, 248, 248, 248), (249, 100, 248, 100), (30, 20, 30, 20), (5000, 1, 248, 1)] {
         assert atlas_content_size(w, h) == (cw, ch)
@@ -178,37 +204,40 @@ priv fn Owners.only(o: Owners, q: gfx.Point, scale: f32, v: u32) -> bool {
 
 test "no size that is read has a neighbour in it" {
     provide { sk.Lib } {
-        let a = ThumbAtlas.new(false)
-        let page = Owners { side: ATLAS_PAGE_SIDE.to_u64(), who: Vec.filled(2048 * 2048, 0u32) }
-        let keys = thumb_keys(0, 64)
-        // Large ones first, whose pixels stay beside the smaller ones that take their cells
-        for round in 0..2u32 {
-            for i in 0..64u64 {
-                let (w, h) = if round == 0 { (248i32, 248i32) } else { (248 - i.to_i32(), 100 + i.to_i32()) }
-                let who = round * 100 + i.to_u32() + 1
-                let .Some((_, t)) = a.put(keys[i], w, h, plain_px(w, h, who)) else { assert false; return }
-                for y in 0..t.h {
-                    for x in 0..t.w { page.who[(t.y + y).to_u64() * page.side + (t.x + x).to_u64()] = std.bytes.load_u32_le(t.bgra, (y * t.w + x).to_u64() * 4) }
-                }
-            }
-        }
-        assert a.page_count() == 1
-        let scale: f32 = 1.0
-        for level in 0..4u32 {
-            let clean = true
-            for i in 0..64u64 {
-                let .Some(s) = a.get(keys[i]) else { assert false; return }
-                let r = s.src.outset(-0.5, -0.5)
-                for x in [r.l, r.l + 0.7, r.center().x, r.r - 0.7, r.r] {
-                    for y in [r.t, r.t + 0.7, r.center().y, r.b - 0.7, r.b] {
-                        if !page.only(gfx.Point { x, y }, scale, 101 + i.to_u32()) { clean = false }
+        // Of small cells a page has four times as many
+        for (small, n, most) in [(false, 64u64, ATLAS_MAX_CONTENT), (true, 256, ATLAS_SMALL_CONTENT)] {
+            let a = if small { ThumbAtlas.new_small(false) } else { ThumbAtlas.new(false) }
+            let page = Owners { side: ATLAS_PAGE_SIDE.to_u64(), who: Vec.filled(2048 * 2048, 0u32) }
+            let keys = thumb_keys(0, n)
+            // Large ones first, whose pixels stay beside the smaller ones that take their cells
+            for round in 0..2u32 {
+                for i in 0..n {
+                    let (w, h) = if round == 0 { (most, most) } else { (most - (i % 64).to_i32(), most * 2 / 5 + (i % 64).to_i32()) }
+                    let who = round * 1000 + i.to_u32() + 1
+                    let .Some((_, t)) = a.put(keys[i], w, h, plain_px(w, h, who)) else { assert false; return }
+                    for y in 0..t.h {
+                        for x in 0..t.w { page.who[(t.y + y).to_u64() * page.side + (t.x + x).to_u64()] = std.bytes.load_u32_le(t.bgra, (y * t.w + x).to_u64() * 4) }
                     }
                 }
             }
-            // The first that `gpu` does not read is the first that would show
-            assert clean == (level.to_f32() <= gpu.SHARED_LEVEL)
-            page = page.half()
-            scale *= 2.0
+            assert a.page_count() == 1
+            let scale: f32 = 1.0
+            for level in 0..4u32 {
+                let clean = true
+                for i in 0..n {
+                    let .Some(s) = a.get(keys[i]) else { assert false; return }
+                    let r = s.src.outset(-0.5, -0.5)
+                    for x in [r.l, r.l + 0.7, r.center().x, r.r - 0.7, r.r] {
+                        for y in [r.t, r.t + 0.7, r.center().y, r.b - 0.7, r.b] {
+                            if !page.only(gfx.Point { x, y }, scale, 1001 + i.to_u32()) { clean = false }
+                        }
+                    }
+                }
+                // The first that `gpu` does not read is the first that would show
+                assert clean == (level.to_f32() <= gpu.SHARED_LEVEL)
+                page = page.half()
+                scale *= 2.0
+            }
         }
     }
 }

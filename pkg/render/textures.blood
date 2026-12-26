@@ -25,7 +25,7 @@ pub fn texture_size(viewport: [u32; 2], edge: u32) -> (i32, i32) {
 priv fn pixel_edge(px: f32) -> i32 { std.f32.max(1.0, std.f32.round(px)).to_i32() }
 
 /// With mipmaps.
-priv fn texture_bytes(viewport: [u32; 2], edge: u32) -> u64 {
+pub fn texture_bytes(viewport: [u32; 2], edge: u32) -> u64 {
     let (w, h) = texture_size(viewport, edge)
     w.to_u64() * h.to_u64() * 4 * 4 / 3
 }
