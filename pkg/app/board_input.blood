@@ -65,7 +65,11 @@ pub fn BoardView.on_event(mut v: BoardView, mut ui: render.Ui, event: mac.Event)
         .PointerButton { state, button, x, y, .. } => {
             let at = model.Point.new(x, y)
             let down = state == .Pressed
-            if button == .Left {
+            // Ctrl makes a right click of a click, as everywhere on a Mac.
+            let for_menu = button == .Right || (button == .Left && v.modifiers.control && render.hud_hit_test(v.targets, at).is_none())
+            if down && for_menu {
+                v.open_card_menu(mut ui, at)
+            } else if button == .Left {
                 if down { v.on_pointer_pressed(mut ui, at) } else { v.on_pointer_released(mut ui, at) }
             } else if button == .Middle {
                 v.on_middle_button(mut ui, at, down)
@@ -77,16 +81,19 @@ pub fn BoardView.on_event(mut v: BoardView, mut ui: render.Ui, event: mac.Event)
                 .PointDelta(x, y) => (x, y)
             }
             v.it.on_wheel(dx, dy, v.cursor, v.modifiers.meta || v.modifiers.control)
+            v.leave_card_menu()
             v.camera_moved_ns = .Some(mac.now_ns())
             mac.request_redraw()
         }
         .PinchGesture { delta, .. } => {
             v.it.on_pinch(delta, v.cursor)
+            v.leave_card_menu()
             v.camera_moved_ns = .Some(mac.now_ns())
             mac.request_redraw()
         }
         .ModifiersChanged(held) => {
             v.set_modifiers(held)
+            v.pull_again(mut ui)
             v.update_cursor()
         }
         .KeyboardInput(key) => v.on_key(mut ui, key)
@@ -95,6 +102,9 @@ pub fn BoardView.on_event(mut v: BoardView, mut ui: render.Ui, event: mac.Event)
             mac.request_redraw()
         }
         .Ime(.Commit(text)) => v.type_text(mut ui, text)
+        .FilesHovered { count, .. } => v.hover_files(count)
+        .FilesHoverLeft => v.hover_files(0)
+        .FilesDropped { x, y, paths } => v.drop_files(mut ui, model.Point.new(x, y), paths)
         // Coming back from System Settings, access may have been given back.
         .Focused(true) => v.retry_failed_loads()
         .Focused(false) => {
@@ -117,6 +127,8 @@ fn BoardView.on_pointer_moved(mut v: BoardView, mut ui: render.Ui, at: model.Poi
     }
     if v.minimap_drag { return v.center_on_minimap(at) }
     if v.hud_press { return }
+    if v.is_on_card_menu(at) { return v.update_cursor() }
+    if v.modifiers.alt && v.it.starts_moving_cards(at) && !v.drag_off_copies() { return }
     let before = v.before()
     let camera = v.it.camera
     let hovered = v.it.hovered_card.clone()
@@ -124,11 +136,21 @@ fn BoardView.on_pointer_moved(mut v: BoardView, mut ui: render.Ui, at: model.Poi
     let cmds = v.it.on_pointer_move(at, mut v.board)
     let moved = v.it.camera != camera
     if moved { v.camera_moved_ns = .Some(mac.now_ns()) }
+    if dragging || v.it.drag.is_some() { v.dragged_ns = mac.now_ns() }
     // Nothing is hit-tested while the camera moves, so that gestures stay smooth.
     if v.is_fast_camera(mac.now_ns()) { cmds.retain { cmd => !(cmd is .InspectArtboardHover { .. }) } }
     if !cmds.is_empty() { return v.execute(mut ui, cmds, before) }
     if moved || dragging || v.it.drag.is_some() || v.it.hovered_card != hovered { mac.request_redraw() }
     v.update_cursor()
+}
+
+/// Shift and Cmd change where a card that is being dragged goes, also while the pointer rests.
+fn BoardView.pull_again(mut v: BoardView, mut ui: render.Ui) needs { AppServices } {
+    if !(v.it.drag is .Some(.MoveCards { .. }) | .Some(.ResizeCard { .. }) | .Some(.CreateShape { .. })) { return }
+    let before = v.before()
+    let at = v.cursor
+    let cmds = v.it.on_pointer_move(at, mut v.board)
+    v.execute(mut ui, cmds, before)
 }
 
 fn BoardView.on_pointer_pressed(mut v: BoardView, mut ui: render.Ui, at: model.Point) needs { AppServices } {
@@ -145,12 +167,14 @@ fn BoardView.on_pointer_pressed(mut v: BoardView, mut ui: render.Ui, at: model.P
 fn BoardView.pointer_down(mut v: BoardView, mut ui: render.Ui, at: model.Point) needs { AppServices } {
     let before = v.before()
     let cmds = v.it.on_pointer_down(at, mut v.board, mut v.history)
+    v.copy_files.clear()
     v.follow(mut ui, cmds, before)
 }
 
 fn BoardView.pointer_up(mut v: BoardView, mut ui: render.Ui, at: model.Point) needs { AppServices } {
     let before = v.before()
     let cmds = v.it.on_pointer_up(at, mut v.board, mut v.history)
+    v.copy_files.clear()
     v.follow(mut ui, cmds, before)
 }
 
@@ -203,14 +227,17 @@ fn BoardView.center_on_minimap(mut v: BoardView, at: model.Point) needs { mac.Sy
 
 /// Closes whichever menu is open; whether one was.
 fn BoardView.close_menus(mut v: BoardView) -> bool needs { mac.Sys } {
-    let open = v.pdf_menu
+    let open = v.pdf_menu || v.card_menu.is_some()
     v.pdf_menu = false
+    v.card_menu = .None
     if open { mac.request_redraw() }
     open
 }
 
 fn BoardView.on_hud_click(mut v: BoardView, mut ui: render.Ui, id: str, at: model.Point) needs { AppServices } {
     mac.request_redraw()
+    if id.starts_with(render.CARD_MENU) { return v.on_card_menu(mut ui, id) }
+    v.card_menu = .None
     let size = viewport()
     if id != render.HUD_EXPORT_PDF && !id.starts_with(render.HUD_PDF_MENU) { v.pdf_menu = false }
 
@@ -306,19 +333,24 @@ fn BoardView.on_key(mut v: BoardView, mut ui: render.Ui, event: mac.KeyEvent) ne
         return
     }
     if !pressed || key.is_empty() || (key == "Escape" && v.close_menus()) { return }
-    // Held down, Cmd+V pastes once.
-    if event.repeat && held.meta && key == "v" { return }
+    // Held down, they paste, copy, cut or duplicate once.
+    if event.repeat && held.meta && (key == "v" || key == "c" || key == "x" || key == "d") { return }
     v.on_shortcut(mut ui, key, held.meta, held.shift, held.alt)
 }
 
 fn BoardView.on_shortcut(mut v: BoardView, mut ui: render.Ui, key: str, primary: bool, shift: bool, alt: bool) needs { AppServices } {
-    if primary && key == "v" && !shift && !alt && !v.is_typing() { return v.paste(mut ui) }
+    let copies = v.it.is_dragging_copies()
+    // Until they are let go, copies can only be given up.
+    if copies && key != "Escape" { return }
+    if v.card_menu.take().is_some() { mac.request_redraw() }
+    if primary && !alt && !v.is_typing() && v.on_card_key(mut ui, key, shift) { return }
     let undo = primary && key == "z" && !shift
     let redo = primary && ((key == "z" && shift) || key == "y")
     let jump = (undo || redo) && v.it.active_artboard_id.is_none()
     if jump && v.step_last(mut ui, undo) { return }
     let before = v.before()
     let cmds = v.it.on_shortcut(key, primary, shift, alt, mut v.board, viewport(), mut v.history)
+    if copies { v.drop_copies() }
     // An undo is not a step of its own.
     if jump { v.execute(mut ui, cmds, Before {}) } else { v.follow(mut ui, cmds, before) }
 }

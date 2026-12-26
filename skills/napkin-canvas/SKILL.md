@@ -102,7 +102,7 @@ When working on a shared board with a person or other agents:
 
 - `board_get` — read cards, positions, areas, and connections on the board.
 - `card_add` / `card_update` / `card_delete` — place, move, resize, or remove cards/notes/areas.
-- Pictures the person pastes with `Cmd+V` are image cards; the files are in `images/` of the board's folder, so an artboard can use them (`./images/pasted-….png`). HEIC, AVIF and TIFF show on cards in the Mac app, not inside an artboard: convert them to PNG or JPEG first.
+- Pictures the person pastes with `Cmd+V` or drops from Finder are image cards; the files are in `images/` of the board's folder, so an artboard can use them (`./images/pasted-….png`). HEIC, AVIF and TIFF show on cards in the Mac app, not inside an artboard: convert them to PNG or JPEG first.
 - `.canvas-data/thumbs/` is the app's cache of previews. Do not edit it or commit it.
 - `connect` — draw arrows between cards.
 - `show` — add a numbered contact sheet of images/artboards to the board (with optional layout/sizes).

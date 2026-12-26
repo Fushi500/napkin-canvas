@@ -129,6 +129,9 @@ priv fn resolve_unique(base: str, raw_refs: Vec<str>) -> Vec<str> {
     out
 }
 
+/// The text of a page's `<title>`, if it has one that says something.
+pub fn page_title(html: str) -> Option<str> { title_from_tags(scan_tags(html)) }
+
 /// Detects an artboard file's declared viewport `[width, height]` in CSS px from
 /// `<meta name="canvas-viewport">`, `<meta name="viewport">`, or `html`/`body`/`:root` CSS rules
 /// (including linked stylesheets), falling back to `.None` if unreadable or unspecified.

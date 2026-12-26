@@ -381,11 +381,13 @@ priv fn draw_top_right(h: Hud, mut c: gfx.Canvas, mut ui: Ui, mut targets: Vec<H
 
     let fps: f32 = h.s.fps
     let running: bool = fps.is_finite() && fps > 0.0
+    // Sixty are all there is on one screen, and half on another.
+    let share: f32 = fps / std.f32.max(h.s.screen_fps, 1.0)
     let fps_color: gfx.Color = if !running {
-        theme.text_muted.fade(0.55)
-    } else if fps >= 100.0 {
+        LIVE_GREEN.fade(0.55)
+    } else if share >= 0.8 {
         LIVE_GREEN
-    } else if fps >= 55.0 {
+    } else if share >= 0.45 {
         AMBER
     } else {
         theme.danger
@@ -393,7 +395,7 @@ priv fn draw_top_right(h: Hud, mut c: gfx.Canvas, mut ui: Ui, mut targets: Vec<H
     let badge: SkRect = h.l.fps.inset(0.0, 5.0)
     draw_pill(mut c, badge, theme.hud_bg.fade(0.85), .Some(theme.hud_border))
     let mono: sk.Font = mono_font(ui, 10.5)
-    let label: str = if running { "${fps.round().to_i64()} fps" } else { "— fps" }
+    let label: str = if running { "${fps.round().to_i64()} fps" } else { "Idle" }
     c.draw_circle(badge.l + 9.0, cy, 2.5, gfx.Paint.fill(fps_color))
     let tw: f32 = text_width(mut ui, mono, label)
     put_text(mut c, mut ui, mono, label, badge.l + 15.0 + (badge.width() - 19.0 - tw) / 2.0, cy, theme.text_muted)

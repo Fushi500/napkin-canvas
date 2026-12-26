@@ -13,6 +13,10 @@ priv const UNPACKED_NS: u64 = 5_000_000_000
 priv const UNPACKED_BYTES: u64 = 32 * 1024 * 1024
 /// Least time between two layouts of an artboard being typed into.
 priv const PREVIEW_NS: u64 = 16_000_000
+/// Frames that something moves in say how fast they follow each other when they are no further apart than this.
+priv const MOST_APART_NS: u64 = 50_000_000
+/// The board is at rest when nothing has moved for this long.
+priv const AT_REST_NS: u64 = 450_000_000
 
 /// Where the camera was in a frame.
 @derive(Copy)
@@ -92,7 +96,7 @@ pub fn BoardView.refresh(mut v: BoardView, mut ui: render.Ui) needs { AppService
 /// Before a frame: moves the camera and brings the textures in line with it. Returns whether another
 /// frame is to follow this one. Called from the live-resize handler too, which has no other services.
 pub fn BoardView.prepare(mut v: BoardView, mut frames: Frames, now: u64) -> bool needs { Drawing } {
-    let gliding = v.advance(now)
+    let gliding = v.advance(now, most_fps(mac.refresh_rate()))
     if v.toast is .Some(t) && now - t.since_ns >= TOAST_NS { v.toast = .None }
     if v.unpacked_ns is .Some(at) && now - at >= UNPACKED_NS {
         shot.rest_photos()
@@ -156,16 +160,23 @@ pub fn BoardView.shown(mut v: BoardView, frames: Frames, targets: Vec<render.Hud
     v.unpacked = unpacked
 }
 
-/// Moves a flung camera on by the time since the last frame; whether it still glides.
-fn BoardView.advance(mut v: BoardView, now: u64) -> bool {
-    let dt = if v.last_frame_ns == 0 { 0.0 } else { (now - v.last_frame_ns).to_f64() / 1_000_000_000.0 }
+/// Moves a flung camera on by the time since the last frame; whether it still glides. The screen shows `most` frames a
+/// second.
+fn BoardView.advance(mut v: BoardView, now: u64, most: f64) -> bool {
+    let last = v.last_frame_ns
+    let dt = if last == 0 { 0.0 } else { (now - last).to_f64() / 1_000_000_000.0 }
     v.last_frame_ns = now
-    if dt > 0.0 && dt < 0.1 {
-        let rate = (1.0 / dt).to_f32()
-        v.fps = if v.fps <= 0.0 { rate } else { v.fps * 0.85 + rate * 0.15 }
-    }
     let gliding = v.it.tick_momentum(std.f64.min(dt, 0.1))
+    let moved_ns = std.num.max(v.camera_moved_ns ?? 0, v.dragged_ns)
     if gliding { v.camera_moved_ns = .Some(now) }
+
+    // At rest a frame is drawn for a blinking caret or a message, and how far apart those are says nothing.
+    let rested = now.saturating_sub(v.last_active_ns)
+    if rested >= AT_REST_NS { v.fps = 0.0 }
+    if last != 0 && (gliding || moved_ns > last) {
+        if rested <= MOST_APART_NS { v.fps = next_fps(v.fps, dt, most) }
+        v.last_active_ns = now
+    }
     gliding
 }
 
@@ -196,6 +207,17 @@ priv fn moved_on(a: model.Camera, b: model.Camera, times: f64) -> model.Camera {
     let far = z / b.z
     let steps = if std.f64.abs(1.0 - k) < 0.000001 { times } else { (1.0 - far) / (1.0 - k) }
     model.Camera { x: far * b.x + (b.x - k * a.x) * steps, y: far * b.y + (b.y - k * a.y) * steps, z }
+}
+
+/// What the screen shows in a second, within reason.
+priv fn most_fps(rate: f64) -> f64 { std.f64.clamp(rate, 60.0, 240.0) }
+
+/// `fps` with a frame that took `dt` seconds. What frames take is averaged and not how many fit into a second, or a
+/// slow one would hardly count. Two that are drawn between two pictures of the screen are no faster than it.
+priv fn next_fps(fps: f32, dt: f64, most: f64) -> f32 {
+    let took = std.f64.max(dt, 1.0 / most)
+    let mean = if fps > 0.0 { 0.85 / fps.to_f64() + 0.15 * took } else { took }
+    std.f64.min(1.0 / mean, most).to_f32()
 }
 
 /// Uploads what the workers finished, a few per frame. Whether more is waiting. What was painted for a
@@ -358,13 +380,25 @@ pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui, updat
         sharp_images: .Some(sharp),
         broken_images: .Some(v.gallery.broken),
         fps: v.fps,
+        screen_fps: most_fps(mac.refresh_rate()).to_f32(),
         status_toast: if status.is_empty() { .None } else { .Some(status) },
         update: if update.is_empty() { .None } else { .Some(update) },
         fast_camera: v.stats.fast_camera,
         pdf_menu_open: v.pdf_menu,
         pdf_selected_only: v.pdf_selected_only,
     }
-    render.draw_canvas_scene(mut c, state, mut ui)
+    let targets = render.draw_canvas_scene(mut c, state, mut ui)
+    let (theme, size) = (render.Theme.for_mode(v.theme), (w.to_f32(), h.to_f32()))
+    if !v.it.guides.is_empty() { render.draw_snap_guides(mut c, mut ui, theme, v.it.camera, size, v.it.guides) }
+    if v.card_menu is .Some(open) {
+        let menu = render.CardMenu {
+            at: (open.at.x.to_f32(), open.at.y.to_f32()), selected_count: v.it.selected_cards.len(), can_copy_png: open.can_copy_png,
+            has_file: open.file.is_some(), hovered: open.hovered.clone(),
+        }
+        render.draw_card_context_menu(mut c, mut ui, theme, size, menu, mut targets)
+    }
+    if v.hovered_files > 0 { render.draw_drop_hint(mut c, mut ui, theme, size, v.hovered_files) }
+    targets
 }
 
 priv fn note_edit_of(open: CardEditor, text: str) -> render.NoteEdit from { open, text } {
@@ -374,12 +408,13 @@ priv fn note_edit_of(open: CardEditor, text: str) -> render.NoteEdit from { open
     }
 }
 
-/// When the next frame is due if nothing happens: the caret blinks, the camera settles, a message or
-/// broadcast goes away, typed text is laid out, or unpacked photos are let go.
+/// When the next frame is due if nothing happens: the caret blinks, the camera settles, the board comes to rest, a
+/// message or broadcast goes away, typed text is laid out, or unpacked photos are let go.
 pub fn BoardView.next_deadline(v: BoardView, now: u64) -> Option<u64> {
     let times: Vec<u64> = []
     if v.is_typing() { times.push(now + CARET_NS) }
     if v.camera_moved_ns is .Some(at) { times.push(at + CAMERA_SETTLE_NS) }
+    if v.fps > 0.0 { times.push(v.last_active_ns + AT_REST_NS) }
     if v.manager.preview_dirty { times.push(v.previewed_ns + PREVIEW_NS) }
     if v.toast is .Some(t) { times.push(t.since_ns + TOAST_NS) }
     if v.unpacked_ns is .Some(at) { times.push(at + UNPACKED_NS) }

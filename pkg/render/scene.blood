@@ -185,7 +185,10 @@ pub struct SceneState {
     /// unless it is among `broken_images`.
     pub sharp_images: Option<view Map<str, SharpImage>> = .None
     pub broken_images: Option<view Set<str>> = .None
+    /// The frames of a second while something moves, and 0 at rest.
     pub fps: f32 = 0.0
+    /// The most of them the screen shows.
+    pub screen_fps: f32 = 120.0
     pub status_toast: Option<view str> = .None
     /// What the pill of an update says, when there is one.
     pub update: Option<view str> = .None
