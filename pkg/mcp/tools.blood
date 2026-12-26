@@ -678,7 +678,7 @@ fn describe(name: str) -> Spec {
                 ("htmlPath", id("artboard: .html file, absolute or relative to the project folder.")),
                 ("viewport", viewport(VIEWPORT)),
                 ("order", integer(1, 10_000, "artboard: 1-based position in the deck (PDF and presentation order).")),
-                ("image", id("image: file path (absolute or project-relative). An http(s) URL shows in the Web UI only, not in the Mac app: save the image first.")),
+                ("image", id("image: file path (absolute or project-relative). An http(s) URL shows in the Web UI only, not in the app: save the image first.")),
                 ("points", list(j(r#"{"type":"number"}"#), 2, 40_000, "ink: [x0,y0,x1,y1,...] relative to x/y. shape line/arrow: box corners [0|1,0|1,0|1,0|1].")),
                 ("ink", one_of(["pen", "marker"], "ink: stroke style.")),
                 ("color", one_of(COLORS, "ink/shape color.")),
@@ -703,7 +703,7 @@ fn describe(name: str) -> Spec {
                 ("htmlPath", id("artboard: .html file, absolute or relative to the project folder.")),
                 ("viewport", viewport(VIEWPORT)),
                 ("order", integer(1, 10_000, "artboard: 1-based position in the deck.")),
-                ("image", id("image: file path. An http(s) URL shows in the Web UI only, not in the Mac app.")),
+                ("image", id("image: file path. An http(s) URL shows in the Web UI only, not in the app.")),
                 ("color", one_of(COLORS, "ink/shape color.")),
                 ("fill", boolean("shape: tinted fill.")),
                 ("points", list(j(r#"{"type":"number"}"#), 2, 40_000, "ink/shape points, as in card_add.")),
@@ -761,7 +761,7 @@ fn describe(name: str) -> Spec {
             [
                 ("items", list(object([
                     ("path", id("File path, absolute or relative to the project folder.")),
-                    ("url", id("http(s) URL of an image. It shows in the Web UI only, not in the Mac app: prefer path.")),
+                    ("url", id("http(s) URL of an image. It shows in the Web UI only, not in the app: prefer path.")),
                     ("data", id("Base64 file content; needs filename.")),
                     ("filename", id("File name for data, e.g. hero.svg.")),
                     ("label", string("Caption under the card.")),

@@ -185,6 +185,10 @@ priv fn Hand.free(move h: Hand) needs { mac.Metal, sk.Lib } {
 }
 
 priv fn Hand.does(mut h: Hand, p: PhotoPool, job: PhotoJob) -> PhotoDone needs { mac.ImageIo, mac.Metal, sk.Lib, std.sys.Clock, std.sys.Fs } {
+    if h.queue != 0 && mac.metal.is_lost(h.queue) {
+        mac.metal.free(h.queue)
+        h.queue = 0
+    }
     if job.device != 0 && h.queue == 0 { h.queue = mac.metal.new_queue(job.device) }
     let done = PhotoDone.of(job)
     done.taken_ns = std.perf.now_ns()

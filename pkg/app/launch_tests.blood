@@ -51,3 +51,13 @@ test "the new version opens once this one has ended, with its tabs and whatever 
         assert std.text.join(command.args.slice(2, command.args.len()), "|") == "_|4321|--env|HOME=/h|--env|NAPKIN_HOME=/h/a b|$odd"
     }
 }
+
+test "a file is shown in its folder, and a folder itself" {
+    let deck = reveal_command("/work/deck", true)
+    let page = reveal_command("/work/deck/01.html", false)
+    if std.os.target() is .MacOs {
+        assert deck.program == "open" && deck.args == ["-R", "/work/deck"] && page.args == ["-R", "/work/deck/01.html"]
+    } else {
+        assert deck.program == "xdg-open" && deck.args == ["/work/deck"] && page.args == ["/work/deck"]
+    }
+}
