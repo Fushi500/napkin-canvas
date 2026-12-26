@@ -141,7 +141,11 @@ priv fn fitted_canvas(bytes: [u8], max_edge: u32) -> Option<Canvas> needs { Imag
 }
 pub fn Canvas.free(move c: Canvas) needs { ImageIo } {
     let Canvas { of, .. } = move c
-    drop_ref(move of)
+    if std.os.target() is .MacOs { drop_ref(move of) } else {
+        // There is none: nothing else has `CFRelease`
+        let Owned { raw } = of
+        let _ = raw
+    }
 }
 
 /// The whole picture, upright.
