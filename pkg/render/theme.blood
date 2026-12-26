@@ -241,6 +241,8 @@ pub struct Ui {
     /// Shadow masks the frame before may still show.
     priv old_masks: Vec<sk.Image>
     priv live: Vec<LivePage>
+    /// Artboards this frame drew as vectors.
+    replays: u64 = 0
 }
 
 @derive(Copy)

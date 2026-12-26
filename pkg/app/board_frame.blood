@@ -42,6 +42,15 @@ priv struct FrameStats {
     fast_camera: bool = false
     textures: u64 = 0
     texture_mb: u64 = 0
+    /// Cards with a tile, the pages these are on, cards that wait for one, and sharp images of pictures.
+    tiles: u64 = 0
+    tile_pages: u64 = 0
+    tiles_asked: u64 = 0
+    sharp_images: u64 = 0
+    sharp_mb: u64 = 0
+    /// Of all boards since the start: thumbnails that were on disk, and files that were unpacked or laid out.
+    from_disk: u64 = 0
+    unpacked: u64 = 0
     /// Pictures of artboards that workers paint now, and the longest one took since the board opened, from being asked for
     /// to being ready to draw.
     pending: u64 = 0
@@ -63,6 +72,7 @@ pub fn BoardView.refresh(mut v: BoardView, mut ui: render.Ui) needs { AppService
     let began = mac.now_ns()
     v.drain_events(mut ui)
     v.sync_manager()
+    v.manager.say_failures()
     if v.manager.preview_dirty && began - v.previewed_ns >= PREVIEW_NS {
         let _ = v.manager.refresh_inline_preview()
         v.previewed_ns = began
@@ -80,14 +90,25 @@ pub fn BoardView.prepare(mut v: BoardView, mut frames: Frames, now: u64) -> bool
         shot.rest_photos()
         sk.give_back()
     }
+    if v.gallery.worked_ns is .Some(at) && now.saturating_sub(at) >= UNPACKED_NS {
+        v.gallery.worked_ns = .None
+        sk.give_back()
+    }
     let fast = v.is_fast_camera(now)
     if frames.losses != v.losses {
         v.losses = frames.losses
         v.textures.clear()
         v.details.clear()
+        v.gallery.clear(frames.is_by_cpu())
     }
+    if v.gallery.tiles.is_by_cpu() != frames.is_by_cpu() { v.gallery.clear(frames.is_by_cpu()) }
     let waiting = v.collect_textures(mut frames)
+    if v.collect_photos(mut frames) { waiting = true }
+    let (w, h) = viewport()
+    let seen = render.visible_world_rect(v.it.camera, (w.to_f32(), h.to_f32()))
+    v.ask_photos(Look { seen, scale: (v.it.camera.z * mac.scale_factor()).to_f32(), fast, device: frames.device() })
     v.request_textures(fast, frames.device())
+    v.note_photos()
     v.stats.textures_ms = ms(mac.now_ns() - now)
     v.stats.fast_camera = fast
     gliding || waiting || v.it.is_animating()
@@ -96,6 +117,18 @@ pub fn BoardView.prepare(mut v: BoardView, mut frames: Frames, now: u64) -> bool
 pub fn BoardView.texture_names(v: BoardView, mut out: Vec<u32>) {
     v.textures.names(mut out)
     v.details.names(mut out)
+    v.gallery.names(mut out)
+}
+
+fn BoardView.note_photos(mut v: BoardView) {
+    let counts = std.sync.Shared.with(v.links.pool, { p => p.photos.counts() })
+    v.stats.tiles = v.gallery.tiles.slot_count()
+    v.stats.tile_pages = v.gallery.tiles.page_count() + v.gallery.large.page_count()
+    v.stats.tiles_asked = v.gallery.tiles_flying
+    v.stats.sharp_images = v.gallery.sharp.len()
+    v.stats.sharp_mb = v.gallery.sharp.bytes() / (1024 * 1024)
+    v.stats.from_disk = counts.from_disk
+    v.stats.unpacked = counts.made
 }
 
 /// After the frame: `targets` are its controls.
@@ -129,7 +162,7 @@ fn BoardView.advance(mut v: BoardView, now: u64) -> bool {
 fn BoardView.collect_textures(mut v: BoardView, mut frames: Frames) -> bool needs { gpu.Metal, sk.Lib } {
     let uploaded: u64 = 0
     while uploaded < render.MAX_UPLOADS_PER_FRAME {
-        let .Some(done) = std.sync.Shared.with(v.links.pool, { p => p.try_recv() }) else { break }
+        let .Some(done) = std.sync.Shared.with(v.links.pool, { p => p.raster.try_recv() }) else { break }
         if done.owner != v.serial {
             if done.image is .Some(i) { i.free() }
             continue
@@ -153,7 +186,7 @@ fn BoardView.collect_textures(mut v: BoardView, mut frames: Frames) -> bool need
         })
     }
     v.stats.uploaded = uploaded
-    std.sync.Shared.with(v.links.pool, { p => p.has_results() })
+    std.sync.Shared.with(v.links.pool, { p => p.raster.has_results() })
 }
 
 /// Asks the workers for the images this camera needs.
@@ -171,7 +204,7 @@ fn BoardView.request_textures(mut v: BoardView, fast: bool, device: u64) needs {
         let visible = r.x < seen.right() && r.right() > seen.x && r.y < seen.bottom() && r.bottom() > seen.y
         let page = card.viewport_or_default()
         let device_w = card.w.to_f32() * device_scale
-        let thumbnail: Option<i32> = if (try v.manager.thumbnails.get(card.id)) is .Ok(image) { .Some(image.width()) } else { .None }
+        let thumbnail: Option<i32> = if (try v.manager.thumbnails.get(card.id)) is .Ok(image) { .Some(image.width()) } else if v.gallery.tile_width(card.id) > 0 { .Some(v.gallery.tile_width(card.id)) } else { .None }
         requests.push(render.TextureRequest {
             id: card.id.clone(), picture_id: picture.id(), viewport: page,
             edge: if visible { render.texture_edge_for(device_w, page, thumbnail) } else { .None },
@@ -205,7 +238,7 @@ fn BoardView.request_textures(mut v: BoardView, fast: bool, device: u64) needs {
 
 fn BoardView.submit(mut v: BoardView, id: str, source: sk.Rect, size: (i32, i32), kind: render.RasterKind, device: u64) needs { sk.Lib } {
     if (try v.manager.pictures.get(id)) is .Ok(picture) {
-        std.sync.Shared.with(v.links.pool, { p => p.submit(v.serial, id, picture, source, size, kind, device) })
+        std.sync.Shared.with(v.links.pool, { p => p.raster.submit(v.serial, id, picture, source, size, kind, device) })
         v.stats.pending += 1
     }
 }
@@ -225,7 +258,9 @@ priv fn part_on_screen(r: model.Rect, seen: model.Rect, page: [u32; 2]) -> sk.Re
 pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui, update: str) -> Vec<render.HudHitTarget> needs { mac.Sys, sk.Lib } {
     let images: Map<str, render.Blit> = Map.new()
     let details: Map<str, render.ArtboardDetail> = Map.new()
+    let sharp: Map<str, render.SharpImage> = Map.new()
     for card in v.board.cards {
+        if card.kind is .Image && v.gallery.sharp_image(card.id) is .Some(image) { sharp.insert(card.id.clone(), image) }
         if !(card.kind is .Artboard) { continue }
         if v.textures.image(card.id) is .Some(texture) {
             images.insert(card.id.clone(), texture)
@@ -274,6 +309,10 @@ pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui, updat
         artboard_images: images,
         artboard_details: .Some(details),
         card_images: v.manager.card_images,
+        tiles: .Some(v.gallery.tiles),
+        large_tiles: .Some(v.gallery.large),
+        sharp_images: .Some(sharp),
+        broken_images: .Some(v.gallery.broken),
         fps: v.fps,
         status_toast: if status.is_empty() { .None } else { .Some(status) },
         update: if update.is_empty() { .None } else { .Some(update) },
@@ -300,6 +339,7 @@ pub fn BoardView.next_deadline(v: BoardView, now: u64) -> Option<u64> {
     if v.manager.preview_dirty { times.push(v.previewed_ns + PREVIEW_NS) }
     if v.toast is .Some(t) { times.push(t.since_ns + TOAST_NS) }
     if v.unpacked_ns is .Some(at) { times.push(at + UNPACKED_NS) }
+    if v.gallery.worked_ns is .Some(at) { times.push(at + UNPACKED_NS) }
     if v.broadcasts.len() > 0 {
         let latest = v.broadcasts[v.broadcasts.len() - 1].timestamp_ms
         if latest > v.dismissed_ms { times.push(now + (latest + BROADCAST_MS).saturating_sub(v.wall_ms + now / 1_000_000) * 1_000_000) }

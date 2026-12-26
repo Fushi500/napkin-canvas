@@ -25,7 +25,7 @@ pub fn texture_size(viewport: [u32; 2], edge: u32) -> (i32, i32) {
 priv fn pixel_edge(px: f32) -> i32 { std.f32.max(1.0, std.f32.round(px)).to_i32() }
 
 /// With mipmaps.
-priv fn texture_bytes(viewport: [u32; 2], edge: u32) -> u64 {
+pub fn texture_bytes(viewport: [u32; 2], edge: u32) -> u64 {
     let (w, h) = texture_size(viewport, edge)
     w.to_u64() * h.to_u64() * 4 * 4 / 3
 }
@@ -41,6 +41,20 @@ pub fn texture_edge_for(device_w: f32, viewport: [u32; 2], thumbnail_w: Option<i
         if texture_size(viewport, edge).0.to_f32() >= needed { return .Some(edge) }
     }
     .Some(TEXTURE_EDGES[TEXTURE_EDGES.len() - 1])
+}
+
+/// Longest edges of the texture of an image card.
+pub const IMAGE_EDGES: [u32; 4] = [512, 1024, 2048, 4096]
+
+/// The edge of the texture that an image of `size` needs when all of it is `device_w` px wide on screen, or `None`
+/// when its tile with `tile_w` px is sharp enough, or is all there is of it.
+pub fn image_edge_for(device_w: f32, size: [u32; 2], tile_w: i32) -> Option<u32> {
+    let needed = device_w * SHARP_ENOUGH
+    if tile_w.to_f32() >= needed || tile_w.to_i64() >= size[0].to_i64() { return .None }
+    for edge in IMAGE_EDGES {
+        if texture_size(size, edge).0.to_f32() >= needed || edge >= std.num.max(size[0], size[1]) { return .Some(edge) }
+    }
+    .Some(IMAGE_EDGES[IMAGE_EDGES.len() - 1])
 }
 
 /// One artboard as `ArtboardTextures.frame` sees it this frame.
@@ -154,6 +168,20 @@ pub fn ArtboardTextures.image(t: ArtboardTextures, id: str) -> Option<Blit> {
         .Some(i) => .Some(t.entries[i].image)
         .None => .None
     }
+}
+
+/// The edge of the texture an artboard has.
+pub fn ArtboardTextures.edge(t: ArtboardTextures, id: str) -> Option<u32> {
+    match t.entry(id) {
+        .Some(i) => .Some(t.entries[i].edge)
+        .None => .None
+    }
+}
+
+/// Drops every texture that this frame did not ask for.
+pub fn ArtboardTextures.drop_unneeded(mut t: ArtboardTextures) needs { sk.Lib } {
+    let i: u64 = 0
+    while i < t.entries.len() { if t.entries[i].last_used == t.frames { i += 1 } else { t.drop_entry(i) } }
 }
 
 /// Starts a frame with every artboard of the board and returns the textures to paint now. Each must

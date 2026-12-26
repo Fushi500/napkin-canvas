@@ -16,6 +16,7 @@ priv const LINE_SCROLL_POINTS: f64 = 40.0
 /// What the app needs to answer an event.
 pub bundle AppServices = {
     Drawing,
+    mac.ImageIo,
     std.sys.Clock,
     std.sys.Env,
     std.sys.Fs,

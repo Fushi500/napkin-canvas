@@ -147,7 +147,7 @@ priv fn asset(kind: str, body: str, policy: str) -> web.Response {
 }
 
 /// What `/health` says; the same number as `napkin --version`.
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 
 priv fn health(config: ServerConfig) -> web.Response {
     let o = Obj.new()
@@ -240,6 +240,10 @@ priv fn content_type(path: str) -> str {
         "gif" => "image/gif"
         "webp" => "image/webp"
         "avif" => "image/avif"
+        "heic" => "image/heic"
+        "heif" => "image/heif"
+        "tif" | "tiff" => "image/tiff"
+        "ico" => "image/x-icon"
         "bmp" => "image/bmp"
         "svg" => "image/svg+xml"
         "html" | "htm" => "text/html; charset=utf-8"

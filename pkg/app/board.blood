@@ -95,6 +95,7 @@ pub struct BoardView {
     manager: ArtboardManager
     textures: render.ArtboardTextures
     details: render.ArtboardDetails
+    gallery: Gallery
     /// Cards changed since the artboards were last brought in line.
     dirty: bool = true
 
@@ -157,20 +158,23 @@ pub fn BoardView.new(state: server.AppState, server_url: str, theme: render.Them
     let folder = state.workspace.clone() ?? state.config.data_dir.clone()
     let (agents, claims) = hub.agents_and_claims()
     let home = model.home_dir() ?? ""
+    let manager = ArtboardManager.new(state.guard.share(), home)
+    manager.deferred = true
     BoardView {
         id: state.id.clone(), name: state.name(), folder, data_dir: state.config.data_dir.clone(), project,
         server_url: server_url.clone(), home, links: move links, serial, sync: BoardSync.new(board, seq), board,
         history: model.History.new<model.BoardStep>(BOARD_HISTORY), it: CanvasInteraction.new(),
-        manager: ArtboardManager.new(state.guard.share(), home), textures: render.ArtboardTextures.with_budget(render.DEFAULT_TEXTURE_BYTES), details: render.ArtboardDetails.new(),
+        manager: move manager, gallery: Gallery.new(), textures: render.ArtboardTextures.with_budget(render.DEFAULT_TEXTURE_BYTES), details: render.ArtboardDetails.new(),
         theme, agents, claims, broadcasts: hub.recent_messages(MAX_BROADCASTS), hub: move hub,
         modifiers: mac.ModifiersState.from_bits(0), stats: FrameStats {},
     }
 }
 
 pub fn BoardView.free(move v: BoardView) needs { mac.Metal, sk.Lib } {
-    let BoardView { hub, links, manager, textures, details, .. } = move v
+    let BoardView { hub, links, manager, textures, details, gallery, .. } = move v
     textures.clear()
     details.clear()
+    gallery.clear(true)
     manager.free()
     hub.release()
     links.release()
@@ -216,14 +220,17 @@ pub fn BoardView.step_back(mut v: BoardView) {
     v.away = true
     v.textures.forget_jobs()
     v.details.forget_jobs()
+    v.gallery.forget_jobs()
     v.stats.pending = 0
 }
 
-/// Gives back what a back tab can do without. The pictures and thumbnails of its artboards stay, so
-/// that it is there at once when it comes to the front.
+/// Gives back what a back tab can do without. The pictures and thumbnails of its artboards and the tiles
+/// of its cards stay, so that it is there at once when it comes to the front.
 pub fn BoardView.rest(mut v: BoardView) needs { gpu.Metal, sk.Lib } {
     v.textures.clear()
     v.details.clear()
+    v.gallery.rest()
+    v.manager.drop_idle_pictures(Set.new())
     v.manager.rest()
 }
 
@@ -287,6 +294,7 @@ fn BoardView.sync_manager(mut v: BoardView) needs { AppServices } {
     if !v.dirty { return }
     v.dirty = false
     let _ = v.manager.sync_board_cards(v.board, v.folder)
+    v.gallery.keep_cards(v.board, v.manager)
 }
 
 /// Tries again every artboard and image that could not be read.
