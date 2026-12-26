@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The tabs in a real window on a Mac: keys and mouse as AppKit events, restarts and crashes, agents, memory, idle, pictures.
+"""The tabs in a real window: keys and mouse as events of the window system, restarts and crashes, agents, memory, idle, pictures.
 
     python3 -I tools/tabs_window.py [--only hands,restart,before,agents,cost,pictures] [--out DIR] [--front] [--old BINARY]
 
@@ -7,6 +7,8 @@
           Mac that someone works on
 --out     where the pictures go; without it none are taken. They need the right to record the screen
 --old     a napkin of 0.2.2 or before, whose boards have to open unchanged and whose bridge has to go on working
+
+On Linux it runs in the display of DISPLAY, which can be an Xvfb. There Ctrl is `primary`, as Cmd is on a Mac.
 
 On one of GitHub's Macs, where nobody is disturbed:
 
@@ -22,11 +24,12 @@ ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDe
 ap.add_argument("--napkin", default=str(HERE / "target/release/napkin")); ap.add_argument("--old"); ap.add_argument("--out")
 ap.add_argument("--only", default="hands,restart,before,agents,cost,pictures"); ap.add_argument("--front", action="store_true")
 ap.add_argument("--seconds", type=int, default=30, help="how long idle is measured"); a = ap.parse_args()
-if sys.platform != "darwin": sys.exit("needs a Mac")
+LINUX = sys.platform == "linux"
+if not LINUX and sys.platform != "darwin": sys.exit("needs a Mac or Linux")
 ROOT = pathlib.Path(tempfile.mkdtemp(prefix="napkin-tabs-")).resolve()
 OUT = pathlib.Path(a.out).resolve() if a.out else None
 if OUT: OUT.mkdir(parents=True, exist_ok=True)
-TOP = 38  # height of the row of tabs: the socket counts from below it
+TOP = 40 if LINUX else 38  # height of the row of tabs: the socket counts from below it
 WINDOWS, BRIDGES, FAILED = [], [], []
 
 # ---- checks
@@ -136,7 +139,8 @@ class Window:
     def picture(s, name):
         if not OUT: return
         st = s.ask("redraw"); time.sleep(0.3)
-        subprocess.run(["screencapture", "-x", "-o", "-l", str(st["window_id"]), str(OUT / f"{name}.png")], capture_output=True, timeout=30)
+        shot = ["import", "-window", str(st["window_id"])] if LINUX else ["screencapture", "-x", "-o", "-l", str(st["window_id"])]
+        subprocess.run([*shot, str(OUT / f"{name}.png")], capture_output=True, timeout=30)
         if not (OUT / f"{name}.png").exists(): note(f"no picture {name}: may this program record the screen?")
 
     def quit(s):
@@ -383,6 +387,7 @@ def agents():
 
 
 def cost():
+    if LINUX: return note("tools/idle.py measures on a Mac")
     boards = [f"Board {i}" for i in range(1, 11)]; home = home_with("cost", boards); got = {}
     def threads(said): return float(re.search(r"switches/s\s+([\d.]+)", said)[1])
 
