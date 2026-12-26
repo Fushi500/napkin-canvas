@@ -41,6 +41,7 @@ pub struct PhotoJob {
     pub folder: str
     /// The Metal device that images go to; 0 leaves them on the CPU.
     pub device: u64
+    pub asked_ns: u64 = 0
 }
 
 /// What is known of a page once it was read.
@@ -68,9 +69,14 @@ pub struct PhotoDone {
     pub page: Option<ReadPage> = .None
     /// Why there is no tile and no image.
     pub error: Option<str> = .None
+    /// When it was asked for, a worker took it, its pixels were there, and it lay where `device` can draw it.
+    pub asked_ns: u64 = 0
+    pub taken_ns: u64 = 0
+    pub unpacked_ns: u64 = 0
+    pub ready_ns: u64 = 0
 }
 
-priv fn PhotoDone.of(job: PhotoJob) -> PhotoDone { PhotoDone { owner: job.owner, id: job.id.clone(), edition: job.edition, path: job.path.clone(), work: job.work.clone(), size: (0, 0) } }
+priv fn PhotoDone.of(job: PhotoJob) -> PhotoDone { PhotoDone { owner: job.owner, id: job.id.clone(), edition: job.edition, path: job.path.clone(), work: job.work.clone(), size: (0, 0), asked_ns: job.asked_ns } }
 
 pub fn PhotoDone.free(move d: PhotoDone) needs { mac.Metal, sk.Lib } {
     if d.image is .Some(i) { i.free() }
@@ -88,7 +94,10 @@ pub struct PhotoCounts {
 
 /// Both ends of the workers, like `render.RasterPool`.
 pub struct PhotoPool {
-    priv jobs: std.sync.Channel<PhotoJob>
+    /// `.None` is a word that there is one in `close`.
+    priv jobs: std.sync.Channel<Option<PhotoJob>>
+    /// Sharp images of what somebody looks at: these go before all the tiles, whoever asked first.
+    priv close: std.sync.Channel<PhotoJob>
     priv done: std.sync.Channel<PhotoDone>
     priv from_disk: std.sync.Atomic<u64>
     priv made: std.sync.Atomic<u64>
@@ -98,13 +107,16 @@ pub struct PhotoPool {
 
 pub fn PhotoPool.new() -> PhotoPool {
     PhotoPool {
-        jobs: std.sync.Channel.unbounded<PhotoJob>(), done: std.sync.Channel.unbounded<PhotoDone>(),
+        jobs: std.sync.Channel.unbounded<Option<PhotoJob>>(), close: std.sync.Channel.unbounded<PhotoJob>(), done: std.sync.Channel.unbounded<PhotoDone>(),
         from_disk: std.sync.Atomic.new<u64>(0), made: std.sync.Atomic.new<u64>(0), closing: std.sync.Atomic.new<u64>(0),
     }
 }
 
 /// Queues a job; false when the pool is closed.
-pub fn PhotoPool.submit(p: PhotoPool, move job: PhotoJob) -> bool { p.jobs.send(move job).is_ok() }
+pub fn PhotoPool.submit(p: PhotoPool, move job: PhotoJob) -> bool {
+    if !(job.work is .Whole(_) | .Part { .. }) { return p.jobs.send(.Some(move job)).is_ok() }
+    p.close.send(move job).is_ok() && p.jobs.send(.None).is_ok()
+}
 
 pub fn PhotoPool.try_recv(p: PhotoPool) -> Option<PhotoDone> {
     match move p.done.try_recv() {
@@ -119,23 +131,31 @@ pub fn PhotoPool.counts(p: PhotoPool) -> PhotoCounts { PhotoCounts { from_disk: 
 /// Lets the workers return after what they are at. What is queued is not done: the window waits for them to close.
 pub fn PhotoPool.close(p: PhotoPool) {
     p.closing.store(1, .SeqCst)
+    p.close.close()
     p.jobs.close()
 }
 
 /// Frees the pool with what nobody collected, once its workers have returned.
 pub fn PhotoPool.release(move p: PhotoPool) needs { mac.Metal, sk.Lib } {
-    let PhotoPool { jobs, done, .. } = move p
+    let PhotoPool { jobs, close, done, .. } = move p
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move close)
     std.sync.Channel.close_drain(move done) { move left => left.free() }
 }
 
 /// Does jobs until the pool closes. `notify` is called after each, to wake the thread that collects them.
 pub fn PhotoPool.work(p: PhotoPool, notify: || -> ()) needs { mac.ImageIo, mac.Metal, sk.Lib, std.sys.Clock, std.sys.Fs } {
     let hand = Hand {}
-    while move (try p.jobs.recv()) is .Ok(job) {
+    while move (try p.jobs.recv()) is .Ok(next) {
+        while p.closing.load(.SeqCst) == 0 && move p.close.try_recv() is .Ok(job) {
+            let _ = p.done.send(hand.does(p, job))
+            notify()
+        }
         if p.closing.load(.SeqCst) != 0 { continue }
-        if p.done.send(hand.does(p, job)) is .Err(_) { break }
-        notify()
+        if move next is .Some(job) {
+            let _ = p.done.send(hand.does(p, job))
+            notify()
+        }
     }
     hand.free()
 }
@@ -143,7 +163,10 @@ pub fn PhotoPool.work(p: PhotoPool, notify: || -> ()) needs { mac.ImageIo, mac.M
 /// Does what is queued on the thread that calls. For tests, which have no workers.
 fn PhotoPool.work_here(p: PhotoPool) needs { mac.ImageIo, mac.Metal, sk.Lib, std.sys.Clock, std.sys.Fs } {
     let hand = Hand {}
-    while move p.jobs.try_recv() is .Ok(job) { if p.done.send(hand.does(p, job)) is .Err(_) { break } }
+    while move p.jobs.try_recv() is .Ok(next) {
+        while move p.close.try_recv() is .Ok(job) { let _ = p.done.send(hand.does(p, job)) }
+        if move next is .Some(job) { let _ = p.done.send(hand.does(p, job)) }
+    }
     hand.free()
 }
 
@@ -164,6 +187,7 @@ priv fn Hand.free(move h: Hand) needs { mac.Metal, sk.Lib } {
 priv fn Hand.does(mut h: Hand, p: PhotoPool, job: PhotoJob) -> PhotoDone needs { mac.ImageIo, mac.Metal, sk.Lib, std.sys.Clock, std.sys.Fs } {
     if job.device != 0 && h.queue == 0 { h.queue = mac.metal.new_queue(job.device) }
     let done = PhotoDone.of(job)
+    done.taken_ns = std.perf.now_ns()
     let went: Result<(), NoPhoto> = match job.work {
         .Tile(edge) => try { h.tile(p, job, edge, mut done)? }
         .Whole(edge) => try { h.whole(p, job, edge, mut done)? }
@@ -175,6 +199,7 @@ priv fn Hand.does(mut h: Hand, p: PhotoPool, job: PhotoJob) -> PhotoDone needs {
         }
     }
     if went is .Err(why) { done.error = .Some(why.what) }
+    done.ready_ns = std.perf.now_ns()
     done
 }
 
@@ -252,6 +277,7 @@ priv fn Hand.whole(mut h: Hand, p: PhotoPool, job: PhotoJob, edge: u32, mut done
     let bytes = read_photo(job.path)?
     let (d, size) = h.unpack(p, job.path, bytes, edge)?
     done.size = size
+    done.unpacked_ns = std.perf.now_ns()
     done.image = .Some(h.painted(job.device, d.w, d.h, d.premultiplied, d.rgba, true)?)
 }
 
@@ -270,6 +296,7 @@ priv fn Hand.part(mut h: Hand, p: PhotoPool, job: PhotoJob, source: sk.Rect, siz
     let edge = std.num.clamp((long * size.0.to_f32() / std.f32.max(source.w, 1.0)).ceil().to_u32(), 1, std.num.max(whole.0, whole.1))
     let (d, all) = h.unpack(p, job.path, bytes, edge)?
     done.size = all
+    done.unpacked_ns = std.perf.now_ns()
     let k = d.w.to_f32() / whole.0.to_f32()
     let (x, y) = (std.num.min((source.x * k).round().to_u32(), d.w - 1), std.num.min((source.y * k).round().to_u32(), d.h - 1))
     let (w, t) = (std.num.clamp((source.w * k).round().to_u32(), 1, d.w - x), std.num.clamp((source.h * k).round().to_u32(), 1, d.h - y))

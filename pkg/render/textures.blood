@@ -45,14 +45,20 @@ pub fn texture_edge_for(device_w: f32, viewport: [u32; 2], thumbnail_w: Option<i
 
 /// Longest edges of the texture of an image card.
 pub const IMAGE_EDGES: [u32; 4] = [512, 1024, 2048, 4096]
+/// A picture up to this large has a texture of all its own px where the third of these is too small: whoever is that close
+/// then waits for nothing more, wherever they go on it.
+pub const OWN_PX: u64 = 32_000_000
+pub const OWN_EDGE: u32 = 8192
 
 /// The edge of the texture that an image of `size` needs when all of it is `device_w` px wide on screen, or `None`
 /// when its tile with `tile_w` px is sharp enough, or is all there is of it.
 pub fn image_edge_for(device_w: f32, size: [u32; 2], tile_w: i32) -> Option<u32> {
     let needed = device_w * SHARP_ENOUGH
     if tile_w.to_f32() >= needed || tile_w.to_i64() >= size[0].to_i64() { return .None }
+    let long = std.num.max(size[0], size[1])
     for edge in IMAGE_EDGES {
-        if texture_size(size, edge).0.to_f32() >= needed || edge >= std.num.max(size[0], size[1]) { return .Some(edge) }
+        if edge > IMAGE_EDGES[2] && long <= OWN_EDGE && size[0].to_u64() * size[1].to_u64() <= OWN_PX { return .Some(long) }
+        if texture_size(size, edge).0.to_f32() >= needed || edge >= long { return .Some(edge) }
     }
     .Some(IMAGE_EDGES[IMAGE_EDGES.len() - 1])
 }
@@ -122,9 +128,11 @@ pub struct ArtboardTextures {
     /// Bytes of the textures being painted.
     priv reserved: u64 = 0
     priv max_bytes: u64 = DEFAULT_TEXTURE_BYTES
+    /// Requests are answered in their order, whether they have a texture or not.
+    priv in_order: bool = false
 }
 
-pub fn ArtboardTextures.with_budget(max_bytes: u64) -> ArtboardTextures { ArtboardTextures { max_bytes } }
+pub fn ArtboardTextures.with_budget(max_bytes: u64) -> ArtboardTextures { ArtboardTextures { max_bytes, in_order: true } }
 /// Number of resident textures.
 pub fn ArtboardTextures.len(t: ArtboardTextures) -> u64 { t.entries.len() }
 /// Bytes of texture memory held.
@@ -178,6 +186,14 @@ pub fn ArtboardTextures.edge(t: ArtboardTextures, id: str) -> Option<u32> {
     }
 }
 
+/// The edge of the texture that is being painted for it.
+pub fn ArtboardTextures.under_way(t: ArtboardTextures, id: str) -> Option<u32> {
+    match t.pending_at(id) {
+        .Some(p) => .Some(t.pending[p].edge)
+        .None => .None
+    }
+}
+
 /// Drops every texture that this frame did not ask for.
 pub fn ArtboardTextures.drop_unneeded(mut t: ArtboardTextures) needs { sk.Lib } {
     let i: u64 = 0
@@ -217,6 +233,7 @@ pub fn ArtboardTextures.frame(mut t: ArtboardTextures, requests: [TextureRequest
     // Artboards showing only a thumbnail come before ones that already have a texture.
     let jobs: Vec<TextureJob> = []
     absent.append_move(too_coarse)
+    if t.in_order { absent.sort_by { a, b => a.index.cmp(b.index) } }
     for job in absent {
         let id = requests[job.index].id.clone()
         let picture_id = requests[job.index].picture_id

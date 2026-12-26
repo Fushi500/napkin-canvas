@@ -26,7 +26,10 @@ priv fn photo_view(running: server.CanvasServer, board: model.Board) -> BoardVie
 }
 
 /// What is seen of the board from `x`, `y` on, with this many px for each unit of it.
-priv fn look_at(x: f64, y: f64, w: f64, h: f64, scale: f32) -> Look { Look { seen: model.Rect.new(x, y, w, h), scale, fast: false, device: 0 } }
+priv fn look_at(x: f64, y: f64, w: f64, h: f64, scale: f32) -> Look {
+    let seen = model.Rect.new(x, y, w, h)
+    Look { seen, scale, fast: false, next: seen, next_scale: scale, device: 0 }
+}
 
 /// A frame, and then all that it asked for.
 priv fn photo_frame(mut v: BoardView, mut frames: Frames, look: Look) -> bool needs { AppServices } {
@@ -133,13 +136,18 @@ test "a picture is sharp while somebody is close, and only then" {
         let _ = settle(mut v, mut frames, close)
         assert v.gallery.sharp.len() == 1 && v.gallery.sharp.edge("photo-0") == .Some(1024)
         assert v.gallery.sharp_image("photo-0") is .Some(s) && s.size == (1200.0, 800.0) && s.part.is_none() && s.whole.image.w == 1024
-        // On the way the next size waits until the camera rests, and what goes off screen is not dropped at once.
-        let past = Look { scale: 8.0, fast: true, ..close }
-        let _ = settle(mut v, mut frames, past)
+        // On the way out it stays as sharp as it is, and what goes off screen is not dropped at once.
+        let _ = settle(mut v, mut frames, Look { fast: true, ..look_at(-10.0, -10.0, 2000.0, 1000.0, 0.5) })
         assert v.gallery.sharp.edge("photo-0") == .Some(1024)
         let _ = settle(mut v, mut frames, Look { fast: true, ..look_at(5000.0, 0.0, 10.0, 10.0, 2.0) })
         assert v.gallery.sharp.len() == 1
-        let _ = settle(mut v, mut frames, Look { fast: false, ..past })
+        // On the way in the next size is there before the camera is.
+        let past = look_at(-10.0, -10.0, 80.0, 55.0, 8.0)
+        let _ = settle(mut v, mut frames, Look { fast: true, next: past.seen, next_scale: 8.0, ..close })
+        assert v.gallery.sharp.edge("photo-0") == .Some(2048)
+        let made_on_the_way = photo_counts(v).made
+        let _ = settle(mut v, mut frames, past)
+        assert photo_counts(v).made == made_on_the_way
         assert v.gallery.sharp.edge("photo-0") == .Some(2048) && v.gallery.sharp_image("photo-0") is .Some(s) && s.whole.image.w == 1200
         let _ = settle(mut v, mut frames, far)
         assert v.gallery.sharp.len() == 0 && v.gallery.sharp.bytes() == 0 && v.gallery.tiles.slot_count() == 3
@@ -170,27 +178,65 @@ test "of a picture larger than any texture the part in view is unpacked" {
         let dir = canonical(temp.path())
         let running = server_in(dir, "parts", false)?
         defer running.close()
+        let board = photo_board(dir, 1, 9000, 60)?
+        board.cards[0].h = 2.0
+        let v = photo_view(running, board)?
+        defer BoardView.free(move v)
+        let frames = Frames.on(0, 0, "cpu")
+        defer frames.free()
+        // Twice as many px as it has: 60 units of the 300 are in view, and half as much again is kept ready.
+        let look = look_at(120.0, -1.0, 60.0, 5.0, 60.0)
+        let _ = settle(mut v, mut frames, look)
+        assert v.gallery.sharp.edge("photo-0") == .Some(4096)
+        let .Some(part) = v.gallery.parts.detail("photo-0") else { assert false; return }
+        assert part.scale == 1.0 && part.source == sk.Rect { x: 3150.0, y: 0.0, w: 2700.0, h: 60.0 }
+        assert (part.image.image.w, part.image.image.h) == (2700, 60)
+        // A small step needs no other.
+        let _ = settle(mut v, mut frames, look_at(130.0, -1.0, 60.0, 5.0, 60.0))
+        assert v.gallery.parts.detail("photo-0") is .Some(same) && same.image.image.id == part.image.image.id
+        let _ = settle(mut v, mut frames, look_at(0.0, -1.0, 60.0, 5.0, 60.0))
+        assert v.gallery.parts.detail("photo-0") is .Some(next) && next.source.x == 0.0 && next.source.w == 2250.0
+        let _ = settle(mut v, mut frames, look_at(0.0, -1.0, 300.0, 5.0, 1.0))
+        assert v.gallery.parts.len() == 0
+    }
+}
+
+test "a large picture is unpacked once, whole, and then nothing is missing anywhere on it" {
+    provide { std.sys.Host, gpu.Metal, mac.ImageIo, mac.Sys, mac.Waker, sk.Lib } {
+        let temp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = canonical(temp.path())
+        let running = server_in(dir, "own", false)?
+        defer running.close()
         let board = photo_board(dir, 1, 6000, 60)?
         board.cards[0].h = 3.0
         let v = photo_view(running, board)?
         defer BoardView.free(move v)
         let frames = Frames.on(0, 0, "cpu")
         defer frames.free()
-        // Twice as many px as it has: 60 units of the 300 are in view, and half as much again is kept ready.
-        let look = look_at(120.0, -1.0, 60.0, 5.0, 40.0)
-        let _ = settle(mut v, mut frames, look)
-        assert v.gallery.sharp.edge("photo-0") == .Some(4096)
-        let .Some(part) = v.gallery.parts.detail("photo-0") else { assert false; return }
-        assert part.scale == 1.0 && part.source == sk.Rect { x: 2100.0, y: 0.0, w: 1800.0, h: 60.0 }
-        assert (part.image.image.w, part.image.image.h) == (1800, 60)
-        // A small step needs no other.
-        let _ = settle(mut v, mut frames, look_at(130.0, -1.0, 60.0, 5.0, 40.0))
-        assert v.gallery.parts.detail("photo-0") is .Some(same) && same.image.image.id == part.image.image.id
-        let _ = settle(mut v, mut frames, look_at(0.0, -1.0, 60.0, 5.0, 40.0))
-        assert v.gallery.parts.detail("photo-0") is .Some(next) && next.source.x == 0.0 && next.source.w == 1500.0
         let _ = settle(mut v, mut frames, look_at(0.0, -1.0, 300.0, 5.0, 1.0))
-        assert v.gallery.parts.len() == 0
+        let made = photo_counts(v).made
+        for x in [120.0f64, 0.0, 240.0] {
+            let _ = settle(mut v, mut frames, look_at(x, -1.0, 60.0, 5.0, 40.0))
+            assert v.gallery.sharp.edge("photo-0") == .Some(6000) && v.gallery.parts.len() == 0 && photo_counts(v).made == made + 1
+        }
+        assert v.gallery.sharp_image("photo-0") is .Some(s) && (s.whole.image.w, s.whole.image.h) == (6000, 60)
     }
+}
+
+test "the camera is expected where its last steps lead" {
+    let a = model.Camera { x: 100.0, y: 50.0, z: 0.5 }
+    let panned = moved_on(a, model.Camera { x: 90.0, y: 54.0, z: 0.5 }, 3.0)
+    assert std.f64.abs(panned.x - 60.0) < 0.001 && std.f64.abs(panned.y - 66.0) < 0.001 && panned.z == 0.5
+    // Zoomed about a point, which stays where it is.
+    let at = model.Point.new(700.0, 300.0)
+    let b = model.zoom_at(a, at, 0.6)
+    let on = moved_on(a, b, 2.0)
+    let there = model.zoom_at(b, at, 0.6 * 1.44)
+    assert std.f64.abs(on.z - there.z) < 0.001 && std.f64.abs(on.x - there.x) < 0.01 && std.f64.abs(on.y - there.y) < 0.01
+    let most = moved_on(a, model.zoom_at(a, at, 5.0), 9.0)
+    let end = model.zoom_at(a, at, model.MAX_ZOOM)
+    assert most.z == model.MAX_ZOOM && std.f64.abs(most.x - end.x) < 0.01 && std.f64.abs(most.y - end.y) < 0.01
 }
 
 test "a pasted file that turns out to be damaged is said to be, until it is saved again" {
@@ -381,7 +427,7 @@ test "a pool that is closed does nothing more" {
 
 test "of more sharp images than fit all are made less sharp" {
     let whole: Vec<render.TextureRequest> = []
-    for i in 0..12u64 { whole.push(render.TextureRequest { id: "$i", picture_id: 1, viewport: [4000, 3000], edge: if i == 0 { .Some(512) } else { .Some(2048) } }) }
+    for i in 0..14u64 { whole.push(render.TextureRequest { id: "$i", picture_id: 1, viewport: [4000, 3000], edge: if i == 0 { .Some(512) } else { .Some(2048) } }) }
     fit_edges(mut whole)
     assert whole[0].edge == .Some(512)
     for r in whole[1..] { assert r.edge == .Some(1024) }
