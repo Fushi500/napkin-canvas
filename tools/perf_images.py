@@ -411,8 +411,8 @@ def steps(exe, board, root, a, got, check, picture):
         if way == "warm": break
         ended = w.quit()
         check("the window closes in order", ended == 0, ended)
-        kept = list((board.folder / ".canvas-data/thumbs").glob("*.nkth"))
-        got["previews_on_disk"] = dict(files=len(kept), mb=round(sum(p.stat().st_size for p in kept) / 1e6, 1))
+        kept = list((board.folder / ".canvas-data/thumbs").glob("*"))
+        got["previews_on_disk"] = dict(pictures=sum(p.suffix == ".nkth" for p in kept), mb=round(sum(p.stat().st_size for p in kept) / 1e6, 1))
 
     # Everything in view
     st = w.ask("shortcut", key="Digit1", shift=True)
@@ -490,7 +490,7 @@ def steps(exe, board, root, a, got, check, picture):
 TABLE = [
     ("cold: first frame", "s", "opens.cold.first_frame_s"), ("cold: at rest", "s", "opens.cold.at_rest_s"),
     ("warm: first frame", "s", "opens.warm.first_frame_s"), ("warm: at rest", "s", "opens.warm.at_rest_s"),
-    ("previews on disk", "files", "previews_on_disk.files"), ("", "MB", "previews_on_disk.mb"),
+    ("previews on disk", "", "previews_on_disk.pictures"), ("", "MB", "previews_on_disk.mb"),
     ("cards in view", "", "in_view"),
     *((f"{what}: {part}, {of}", "ms", f"frames.{key}.{part}_ms.{of}") for key, what in (("pan", "pan over all"), ("zoom", "zoom over all"))
       for part in ("draw", "sync", "textures") for of in ("median", "p95")),
