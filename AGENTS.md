@@ -103,6 +103,7 @@ The README is for people who do not know the project: keep it short and put refe
 | `tools/window_parity.py` | Drives the window through a session, and that of another build beside it |
 | `tools/tabs_window.py` | The tabs in a real window: keys, dragging, restarts, agents, memory, idle, pictures. Its head has the line that runs it on one of GitHub's Macs |
 | `tools/perf_images.py` | A board of 300 or 1,000 pictures in a real window, or in those of two builds: opening, frame times, memory, idle. Its head has the line that runs it on one of GitHub's Macs |
+| `tools/zoom_sharp.py` | How soon a 24-megapixel photo is sharp after somebody zooms in to it, in a real window or in those of two builds. The windows stay behind the others |
 | `tools/quiet_window.py` | Whether test windows can stay behind the others on this Mac |
 | `tools/idle.py`, `scripts/probe_zoom.py` | What the program costs while nothing happens, and slow frames while zooming |
 | `scripts/stop_test.sh`, `scripts/few_threads_test.sh` | The server ends in order, and answers on a single core. CI runs both |

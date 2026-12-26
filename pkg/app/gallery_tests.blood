@@ -216,11 +216,18 @@ test "a large picture is unpacked once, whole, and then nothing is missing anywh
         defer frames.free()
         let _ = settle(mut v, mut frames, look_at(0.0, -1.0, 300.0, 5.0, 1.0))
         let made = photo_counts(v).made
+        // All of it already while the camera is on its way to it.
+        let way = look_at(0.0, -1.0, 300.0, 5.0, 1.0)
+        let _ = settle(mut v, mut frames, Look { fast: true, next_scale: 5.0, into: .Some(model.Point.new(130.0, 1.0)), ..way })
+        assert v.gallery.sharp.edge("photo-0") == .Some(6000)
         for x in [120.0f64, 0.0, 240.0] {
             let _ = settle(mut v, mut frames, look_at(x, -1.0, 60.0, 5.0, 40.0))
             assert v.gallery.sharp.edge("photo-0") == .Some(6000) && v.gallery.parts.len() == 0 && photo_counts(v).made == made + 1
         }
         assert v.gallery.sharp_image("photo-0") is .Some(s) && (s.whole.image.w, s.whole.image.h) == (6000, 60)
+        // Nor when it is asked to be smaller, for others beside it.
+        let less = render.TextureRequest { id: "photo-0", picture_id: 1, viewport: [6000, 60], edge: .Some(4096) }
+        assert v.part_needed(less, v.board.cards[0].rect(), look_at(120.0, -1.0, 60.0, 5.0, 40.0)) is .Nothing
     }
 }
 
@@ -233,6 +240,8 @@ test "the camera is expected where its last steps lead" {
     let b = model.zoom_at(a, at, 0.6)
     let on = moved_on(a, b, 2.0)
     let there = model.zoom_at(b, at, 0.6 * 1.44)
+    assert zoomed_in_to(a, b) is .Some(p) && std.f64.abs(p.x - (at.x - a.x) / a.z) < 0.01 && std.f64.abs(p.y - (at.y - a.y) / a.z) < 0.01
+    assert zoomed_in_to(b, a) is .None && zoomed_in_to(a, panned) is .None
     assert std.f64.abs(on.z - there.z) < 0.001 && std.f64.abs(on.x - there.x) < 0.01 && std.f64.abs(on.y - there.y) < 0.01
     let most = moved_on(a, model.zoom_at(a, at, 5.0), 9.0)
     let end = model.zoom_at(a, at, model.MAX_ZOOM)
@@ -428,11 +437,17 @@ test "a pool that is closed does nothing more" {
 test "of more sharp images than fit all are made less sharp" {
     let whole: Vec<render.TextureRequest> = []
     for i in 0..14u64 { whole.push(render.TextureRequest { id: "$i", picture_id: 1, viewport: [4000, 3000], edge: if i == 0 { .Some(512) } else { .Some(2048) } }) }
-    fit_edges(mut whole)
+    fit_edges(mut whole, false)
     assert whole[0].edge == .Some(512)
+    for r in whole[1..] { assert r.edge == .Some(1024) }
+    // The one that is being zoomed in to stays as it is
+    whole[0] = render.TextureRequest { id: "0", picture_id: 1, viewport: [6000, 4000], edge: .Some(6000) }
+    for i in 1..14u64 { whole[i].edge = .Some(2048) }
+    fit_edges(mut whole, true)
+    assert whole[0].edge == .Some(6000)
     for r in whole[1..] { assert r.edge == .Some(1024) }
     whole.truncate(5)
     for i in 0..5u64 { whole[i].edge = .Some(2048) }
-    fit_edges(mut whole)
+    fit_edges(mut whole, false)
     for r in whole { assert r.edge == .Some(2048) }
 }

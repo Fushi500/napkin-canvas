@@ -168,6 +168,17 @@ pub fn make_image_of_words(device: u64, queue: u64, i: gfx.Image, w: i32, h: i32
     let _ = mac.metal.write_words(raw, w.to_u32(), h.to_u32(), px)
     .Some(made_of(queue, i, raw, w, h, mipmapped))
 }
+/// The same of a picture that was just unpacked.
+pub fn make_image_of_canvas(device: u64, queue: u64, i: gfx.Image, c: mac.Canvas, mipmapped: bool) -> Option<Made> needs { mac.Metal } {
+    let (w, h) = (c.w.to_i32(), c.h.to_i32())
+    let raw = image_texture(device, w, h, mipmapped)
+    if raw == 0 { return .None }
+    if mac.metal.write_canvas(raw, c) == 0 {
+        mac.metal.free(raw)
+        return .None
+    }
+    .Some(made_of(queue, i, raw, w, h, mipmapped))
+}
 priv fn image_texture(device: u64, w: i32, h: i32, mipmapped: bool) -> u64 needs { mac.Metal } {
     let most = mac.metal.max_size(device).to_i32()
     if w <= 0 || h <= 0 || w > most || h > most { return 0 }

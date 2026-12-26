@@ -230,10 +230,14 @@ priv fn Hand.unpack(mut h: Hand, p: PhotoPool, path: str, bytes: [u8], edge: u32
         image = .Some(mac.DecodedImage { w: px.w, h: px.h, opaque: px.opaque, rgba: px.rgba, premultiplied: false })
     }
     let .Some(d) = image else { fail NoPhoto { what: "it is not a picture, or too large or too damaged" } }
-    let size = server.picture_size(bytes) ?? [d.w, d.h]
-    // Of a damaged file the header may say anything.
-    let all = (std.num.max(size[0], d.w), std.num.max(size[1], d.h))
+    let all = whole_size(bytes, d.w, d.h)
     (d, all)
+}
+
+/// The size of a picture of which `w` by `h` px were unpacked. Of a damaged file the header may say anything.
+priv fn whole_size(bytes: [u8], w: u32, h: u32) -> (u32, u32) needs { mac.ImageIo } {
+    let size = server.picture_size(bytes) ?? [w, h]
+    (std.num.max(size[0], w), std.num.max(size[1], h))
 }
 
 priv fn pixels_of(i: sk.Image) -> mac.DecodedImage needs { sk.Lib } {
@@ -275,6 +279,16 @@ priv fn tile_of(disk: ThumbDiskCache, key: ThumbKey, move d: mac.DecodedImage, s
 
 priv fn Hand.whole(mut h: Hand, p: PhotoPool, job: PhotoJob, edge: u32, mut done: PhotoDone) needs { mac.ImageIo, mac.Metal, sk.Lib, std.sys.Fs } fails { NoPhoto } {
     let bytes = read_photo(job.path)?
+    if job.device != 0 && !render.is_svg(job.path, bytes) && move mac.unpack_canvas(bytes, edge) is .Some(c) {
+        defer c.free()
+        done.unpacked_ns = std.perf.now_ns()
+        if gpu.make_image_of_canvas(job.device, h.queue, gfx.Image { id: sk.new_name(), w: c.w.to_i32(), h: c.h.to_i32() }, c, true) is .Some(made) {
+            let _ = p.made.fetch_add(1, .SeqCst)
+            done.size = whole_size(bytes, c.w, c.h)
+            done.image = .Some(.Texture(made))
+            return
+        }
+    }
     let (d, size) = h.unpack(p, job.path, bytes, edge)?
     done.size = size
     done.unpacked_ns = std.perf.now_ns()

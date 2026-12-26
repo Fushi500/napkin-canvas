@@ -286,3 +286,34 @@ test "many threads ask ImageIO at once" {
         for good in seen { assert good == (std.os.target() is .MacOs) }
     }
 }
+
+priv fn no_canvas(file: [u8]) -> bool needs { ImageIo } {
+    let .Some(c) = move unpack_canvas(file, 100) else { return true }
+    c.free()
+    false
+}
+
+test "an unpacked picture is in a texture as it is in memory" {
+    provide { ImageIo, Metal } {
+        let file = png_file(3, 2, [220, 40, 30, 255, 0, 0, 0, 0, 30, 60, 200, 255, 10, 20, 30, 255, 200, 100, 50, 128, 1, 2, 3, 255])
+        if !(std.os.target() is .MacOs) {
+            assert no_canvas(file)
+            return
+        }
+        assert no_canvas(b"no picture at all")
+        let .Some(px) = decode_thumbnail(file, 100) else { assert false; return }
+        let .Some(c) = move unpack_canvas(file, 100) else { assert false; return }
+        defer c.free()
+        assert (c.w, c.h) == (3, 2)
+        let device = metal.new_device()
+        if device == 0 { return }
+        defer metal.free(device)
+        let (fits, other) = (metal.new_texture(device, PX_COLOR, 3, 2, 0, 0), metal.new_texture(device, PX_COLOR, 2, 3, 0, 0))
+        defer metal.free(fits)
+        defer metal.free(other)
+        assert metal.write_canvas(other, c) == 0 && metal.write_canvas(0, c) == 0 && metal.write_canvas(fits, c) == 1
+        let out = Vec.zeroed_u8(24)
+        assert metal.read_texture(fits, 0, 0, 3, 2, mut out) == 1
+        for i in 0..6u64 { assert out[4 * i..4 * i + 4].eq([px.rgba[4 * i + 2], px.rgba[4 * i + 1], px.rgba[4 * i], px.rgba[4 * i + 3]]) }
+    }
+}

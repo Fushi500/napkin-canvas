@@ -32,6 +32,8 @@ priv struct Look {
     /// While it is fast, what the window will show soon, and the scale of that.
     next: model.Rect
     next_scale: f32
+    /// The point of the board that is being zoomed in to.
+    into: Option<model.Point> = .None
     /// The Metal device that images go to.
     device: u64
 }
@@ -41,7 +43,7 @@ priv struct Close {
     want: render.TextureRequest
     r: model.Rect
     visible: bool
-    /// Squared, from the middle of what is seen next.
+    /// Squared, from the middle of what is seen next; less than 0 for the one that is being zoomed in to.
     far: f64
 }
 
@@ -425,11 +427,16 @@ fn BoardView.ask_photos(mut v: BoardView, look: Look) needs { sk.Lib } {
             let size: [u32; 2] = [c.w, c.h]
             let have = v.gallery.sharp.edge(id)
             let edge: Option<u32> = if visible { render.image_edge_for(across.to_f32() * look.scale, size, most_w) } else { .None }
+            let first = false
             if look.fast {
                 // What will be out of sight keeps what it has. The others get what they will need, one image at a time:
                 // of those asked for in every frame, each would be too coarse again before it is there.
                 let soon: Option<u32> = if model.intersects(r, look.next) { render.image_edge_for(across.to_f32() * look.next_scale, size, most_w) } else { .None }
-                if v.gallery.sharp.under_way(id) is .Some(coming) { edge = .Some(coming) }
+                // Of the one that is being zoomed in to that is all of it: with a size for each stretch of the way the last came late.
+                if look.into is .Some(p) && r.contains(p) && (soon ?? 0) > render.IMAGE_EDGES[1] {
+                    edge = render.image_edge_for(std.f32.MAX, size, most_w)
+                    first = true
+                } else if v.gallery.sharp.under_way(id) is .Some(coming) { edge = .Some(coming) }
                 else if soon.is_some() { edge = .Some(std.num.max(soon ?? 0, have ?? 0)) }
                 else if edge.is_some() { edge = have }
             }
@@ -437,7 +444,7 @@ fn BoardView.ask_photos(mut v: BoardView, look: Look) needs { sk.Lib } {
                 let mid = r.center()
                 near.push(Close {
                     want: render.TextureRequest { id: id.clone(), picture_id: edition, viewport: size, edge }, r, visible,
-                    far: (mid.x - ahead.x) * (mid.x - ahead.x) + (mid.y - ahead.y) * (mid.y - ahead.y),
+                    far: if first { -1.0 } else { (mid.x - ahead.x) * (mid.x - ahead.x) + (mid.y - ahead.y) * (mid.y - ahead.y) },
                 })
             }
         }
@@ -450,7 +457,7 @@ fn BoardView.ask_photos(mut v: BoardView, look: Look) needs { sk.Lib } {
     v.ask_tiles(mut wants)
     near.sort_by { a, b => if a.far < b.far { .Less } else if a.far > b.far { .Greater } else { a.want.id.cmp(b.want.id) } }
     let whole: Vec<render.TextureRequest> = near.map({ n => n.want.clone() })
-    fit_edges(mut whole)
+    fit_edges(mut whole, near.len() > 0 && near[0].far < 0.0)
     for job in v.gallery.sharp.frame(whole) { v.ask_image(whole[job.index].id, whole[job.index].picture_id, .Whole(job.edge), look.device) }
     let parts: Vec<render.DetailRequest> = []
     for i in 0..near.len() {
@@ -468,16 +475,18 @@ fn BoardView.ask_photos(mut v: BoardView, look: Look) needs { sk.Lib } {
 }
 
 /// Has all that is on screen fit into `SHARP_BYTES`, the largest less sharp if need be: else the last ones would get
-/// nothing at all.
-priv fn fit_edges(mut whole: Vec<render.TextureRequest>) {
+/// nothing at all. With `spare_first` the first one only when it is too large beside the others at their smallest.
+priv fn fit_edges(mut whole: Vec<render.TextureRequest>, spare_first: bool) {
     let most = render.IMAGE_EDGES.len()
+    let from: u64 = if spare_first { 1 } else { 0 }
     while most > 0 {
         let sum: u64 = 0
         for r in whole { if r.edge is .Some(edge) { sum += render.texture_bytes(r.viewport, edge) } }
         if sum <= SHARP_BYTES { return }
         most -= 1
-        for i in 0..whole.len() { if whole[i].edge is .Some(edge) && edge > render.IMAGE_EDGES[most] { whole[i].edge = .Some(render.IMAGE_EDGES[most]) } }
+        for i in from..whole.len() { if whole[i].edge is .Some(edge) && edge > render.IMAGE_EDGES[most] { whole[i].edge = .Some(render.IMAGE_EDGES[most]) } }
     }
+    if spare_first { fit_edges(mut whole, false) }
 }
 
 /// Those on screen first, from the middle outwards.
@@ -547,12 +556,13 @@ fn BoardView.tidy_thumbs(mut v: BoardView) {
     let _ = v.ask("", 0, "", .Tidy(live), 0)
 }
 
-/// What of a picture has to be there in more detail than in the texture that is asked for.
+/// What of a picture has to be there in more detail than in the texture that it has or that is asked for.
 fn BoardView.part_needed(v: BoardView, asked: render.TextureRequest, r: model.Rect, look: Look) -> render.DetailNeed {
     let size = asked.viewport
     let all = image_place(r, size[0], size[1])
     let device_w = all.w.to_f32() * look.scale
-    let .Some(edge) = asked.edge else { return .Nothing }
+    let .Some(wanted) = asked.edge else { return .Nothing }
+    let edge = std.num.max(wanted, v.gallery.sharp.edge(asked.id) ?? 0)
     if edge >= std.num.max(size[0], size[1]) || device_w * render.SHARP_ENOUGH <= render.texture_size(size, edge).0.to_f32() { return .Nothing }
     if look.fast { return .Keep }
     // There are no more pixels than the picture has.

@@ -114,10 +114,10 @@ pub fn BoardView.prepare(mut v: BoardView, mut frames: Frames, now: u64) -> bool
     if v.collect_photos(mut frames) { waiting = true }
     let (w, h) = viewport()
     let seen = render.visible_world_rect(v.it.camera, (w.to_f32(), h.to_f32()))
-    let next = v.camera_ahead(now, fast)
+    let (next, into) = v.camera_ahead(now, fast)
     v.ask_photos(Look {
         seen, scale: (v.it.camera.z * mac.scale_factor()).to_f32(), fast, device: frames.device(),
-        next: render.visible_world_rect(next, (w.to_f32(), h.to_f32())), next_scale: (next.z * mac.scale_factor()).to_f32(),
+        next: render.visible_world_rect(next, (w.to_f32(), h.to_f32())), next_scale: (next.z * mac.scale_factor()).to_f32(), into,
     })
     v.request_textures(fast, frames.device())
     v.note_photos()
@@ -169,15 +169,23 @@ fn BoardView.advance(mut v: BoardView, now: u64) -> bool {
     gliding
 }
 
-/// Where the camera is going to be if it moves on as it does.
-fn BoardView.camera_ahead(mut v: BoardView, now: u64, fast: bool) -> model.Camera {
+/// Where the camera is going to be if it moves on as it does, and the point it zooms in to.
+fn BoardView.camera_ahead(mut v: BoardView, now: u64, fast: bool) -> (model.Camera, Option<model.Point>) {
     if !fast { v.trail.clear() }
-    while v.trail.len() > 0 && now.saturating_sub(v.trail[0].at_ns) > TRAIL_NS { let _ = v.trail.try_remove(0) }
+    while v.trail.len() > 1 && now.saturating_sub(v.trail[0].at_ns) > TRAIL_NS { let _ = v.trail.try_remove(0) }
     let here = Step { at_ns: now, camera: v.it.camera }
     let since = if v.trail.is_empty() { here } else { v.trail[0] }
     v.trail.push(here)
-    if since.at_ns >= now { return here.camera }
-    moved_on(since.camera, here.camera, AHEAD_NS.to_f64() / (now - since.at_ns).to_f64())
+    if since.at_ns >= now { return (here.camera, .None) }
+    // The first step away from where it rested took no longer than that.
+    let took = std.num.min(now - since.at_ns, TRAIL_NS)
+    (moved_on(since.camera, here.camera, AHEAD_NS.to_f64() / took.to_f64()), zoomed_in_to(since.camera, here.camera))
+}
+
+/// The point of the board that is in the same place of the window with both cameras.
+priv fn zoomed_in_to(a: model.Camera, b: model.Camera) -> Option<model.Point> {
+    if !(b.z > a.z * 1.0001) { return .None }
+    .Some(model.Point.new((a.x - b.x) / (b.z - a.z), (a.y - b.y) / (b.z - a.z)))
 }
 
 /// After `times` as much again of what brought the camera from `a` to `b`: zoomed about the same point, or moved as far.

@@ -66,7 +66,7 @@ The specifications are the design, and Chrome is the judge where they leave room
 
 What the packages of the engine share is in `types.blood` of `css`, `txt`, `layout` and `vg`, and the functions they call in `api.blood` (in `paint`, `paint.blood`). Pictures and images are counted, and whoever is said to own one frees it; a document is given back with `free`.
 
-`render.ArtboardCache` keeps a picture for each artboard, a small texture for the zoomed-out board, and full-size textures for the ones on screen. In the app, worker threads paint textures and the thread that draws frames only places them.
+`render.ArtboardCache` keeps a picture for each artboard, a small texture for the zoomed-out board, and full-size textures for the ones on screen. In the app, worker threads paint textures and the thread that draws frames only places them. Pictures are unpacked ahead: `BoardView.camera_ahead` says where the camera is going to be, and the picture that is being zoomed in to is unpacked once, whole, while the camera is still on its way.
 
 A board can have hundreds of cards in view, each a few dozen pixels wide. Their previews lie together on a few large textures (`render.ThumbAtlas`), so that the graphics card draws all that are on one of them with one call. `app.ThumbDiskCache` keeps the same previews in the board's folder, each under a name made from the path and the state of the file it shows. A preview that is missing, damaged or out of date is made again.
 

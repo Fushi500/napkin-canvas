@@ -218,6 +218,21 @@ pub fn write_texture(texture: u64, x: u32, y: u32, w: u32, h: u32, bytes: [u8]) 
     0
 }
 
+/// All of a texture of that size. 0 when it has another.
+pub fn write_canvas(texture: u64, c: mac.Canvas) -> u32 needs { mac.Metal } {
+    if std.os.target() is .MacOs {
+        let Some(t) = mac.object(texture) else { return 0 }
+        let (w, h) = (c.w.to_u64(), c.h.to_u64())
+        if mac.Metal.u64_of(t, sel(c"width")) != w || mac.Metal.u64_of(t, sel(c"height")) != h { return 0 }
+        let Some(each) = inside(t, 0, 0, c.w, c.h, w * h * 4) else { return 0 }
+        if each != 4 || mac.Metal.u64_of(t, sel(c"storageMode")) == STORAGE_PRIVATE { return 0 }
+        let part = mac.Region3 { origin: mac.Origin3 { x: 0, y: 0, z: 0 }, size: mac.Size3 { width: w, height: h, depth: 1 } }
+        mac.Metal.replace_from(t, sel(c"replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), part, 0, c.at, w * 4)
+        return 1
+    }
+    0
+}
+
 /// All of a texture whose pixels are words. 0 when they do not fill it.
 pub fn write_words(texture: u64, w: u32, h: u32, words: [u32]) -> u32 needs { mac.Metal } {
     if std.os.target() is .MacOs {
