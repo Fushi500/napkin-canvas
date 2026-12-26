@@ -321,7 +321,15 @@ pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui, updat
         pdf_selected_only: v.pdf_selected_only,
     }
     let targets = render.draw_canvas_scene(mut c, state, mut ui)
-    if !v.it.guides.is_empty() { render.draw_snap_guides(mut c, mut ui, render.Theme.for_mode(v.theme), v.it.camera, (w.to_f32(), h.to_f32()), v.it.guides) }
+    let (theme, size) = (render.Theme.for_mode(v.theme), (w.to_f32(), h.to_f32()))
+    if !v.it.guides.is_empty() { render.draw_snap_guides(mut c, mut ui, theme, v.it.camera, size, v.it.guides) }
+    if v.card_menu is .Some(open) {
+        let menu = render.CardMenu {
+            at: (open.at.x.to_f32(), open.at.y.to_f32()), selected_count: v.it.selected_cards.len(), can_copy_png: open.can_copy_png,
+            has_file: open.file.is_some(), hovered: open.hovered.clone(),
+        }
+        render.draw_card_context_menu(mut c, mut ui, theme, size, menu, mut targets)
+    }
     targets
 }
 

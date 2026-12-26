@@ -65,7 +65,11 @@ pub fn BoardView.on_event(mut v: BoardView, mut ui: render.Ui, event: mac.Event)
         .PointerButton { state, button, x, y, .. } => {
             let at = model.Point.new(x, y)
             let down = state == .Pressed
-            if button == .Left {
+            // Ctrl makes a right click of a click, as everywhere on a Mac.
+            let for_menu = button == .Right || (button == .Left && v.modifiers.control && render.hud_hit_test(v.targets, at).is_none())
+            if down && for_menu {
+                v.open_card_menu(mut ui, at)
+            } else if button == .Left {
                 if down { v.on_pointer_pressed(mut ui, at) } else { v.on_pointer_released(mut ui, at) }
             } else if button == .Middle {
                 v.on_middle_button(mut ui, at, down)
@@ -77,11 +81,13 @@ pub fn BoardView.on_event(mut v: BoardView, mut ui: render.Ui, event: mac.Event)
                 .PointDelta(x, y) => (x, y)
             }
             v.it.on_wheel(dx, dy, v.cursor, v.modifiers.meta || v.modifiers.control)
+            v.leave_card_menu()
             v.camera_moved_ns = .Some(mac.now_ns())
             mac.request_redraw()
         }
         .PinchGesture { delta, .. } => {
             v.it.on_pinch(delta, v.cursor)
+            v.leave_card_menu()
             v.camera_moved_ns = .Some(mac.now_ns())
             mac.request_redraw()
         }
@@ -118,6 +124,7 @@ fn BoardView.on_pointer_moved(mut v: BoardView, mut ui: render.Ui, at: model.Poi
     }
     if v.minimap_drag { return v.center_on_minimap(at) }
     if v.hud_press { return }
+    if v.is_on_card_menu(at) { return v.update_cursor() }
     if v.modifiers.alt && v.it.starts_moving_cards(at) && !v.drag_off_copies() { return }
     let before = v.before()
     let camera = v.it.camera
@@ -216,14 +223,17 @@ fn BoardView.center_on_minimap(mut v: BoardView, at: model.Point) needs { mac.Sy
 
 /// Closes whichever menu is open; whether one was.
 fn BoardView.close_menus(mut v: BoardView) -> bool needs { mac.Sys } {
-    let open = v.pdf_menu
+    let open = v.pdf_menu || v.card_menu.is_some()
     v.pdf_menu = false
+    v.card_menu = .None
     if open { mac.request_redraw() }
     open
 }
 
 fn BoardView.on_hud_click(mut v: BoardView, mut ui: render.Ui, id: str, at: model.Point) needs { AppServices } {
     mac.request_redraw()
+    if id.starts_with(render.CARD_MENU) { return v.on_card_menu(mut ui, id) }
+    v.card_menu = .None
     let size = viewport()
     if id != render.HUD_EXPORT_PDF && !id.starts_with(render.HUD_PDF_MENU) { v.pdf_menu = false }
 
@@ -328,6 +338,7 @@ fn BoardView.on_shortcut(mut v: BoardView, mut ui: render.Ui, key: str, primary:
     let copies = v.it.is_dragging_copies()
     // Until they are let go, copies can only be given up.
     if copies && key != "Escape" { return }
+    if v.card_menu.take().is_some() { mac.request_redraw() }
     if primary && !alt && !v.is_typing() && v.on_card_key(mut ui, key, shift) { return }
     let undo = primary && key == "z" && !shift
     let redo = primary && ((key == "z" && shift) || key == "y")
