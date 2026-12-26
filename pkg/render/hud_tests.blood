@@ -159,3 +159,25 @@ test "a toast prefers the status and tiny windows still draw" {
         ui.free()
     }
 }
+
+test "the dot beside the rate of frames goes by what the screen can show, and is a calm green at rest" {
+    provide { sk.Lib, std.sys.SystemFs } {
+        let ui = Ui.new()
+        let board = model.Board {}
+        let art = NoArt {}
+        for theme in [Theme.DARK, Theme.LIGHT] {
+            let state = empty_state(board, theme, art)
+            let cases: Vec<(f32, f32, gfx.Color)> = [
+                (118.6, 120.0, LIVE_GREEN), (60.0, 60.0, LIVE_GREEN), (60.0, 120.0, AMBER), (32.0, 60.0, AMBER), (20.0, 60.0, theme.danger),
+            ]
+            for one in cases {
+                let s = shoot(SceneState { fps: one.0, screen_fps: one.1, ..state }, mut ui)
+                assert s.close(1203, 32, one.2)
+            }
+            let s = shoot(state, mut ui)
+            let at: u64 = (32 * s.w + 1203) * 4
+            assert !s.close(1203, 32, LIVE_GREEN) && s.px[at + 1] > s.px[at]
+        }
+        ui.free()
+    }
+}

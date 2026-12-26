@@ -136,6 +136,7 @@ fn BoardView.on_pointer_moved(mut v: BoardView, mut ui: render.Ui, at: model.Poi
     let cmds = v.it.on_pointer_move(at, mut v.board)
     let moved = v.it.camera != camera
     if moved { v.camera_moved_ns = .Some(mac.now_ns()) }
+    if dragging || v.it.drag.is_some() { v.dragged_ns = mac.now_ns() }
     // Nothing is hit-tested while the camera moves, so that gestures stay smooth.
     if v.is_fast_camera(mac.now_ns()) { cmds.retain { cmd => !(cmd is .InspectArtboardHover { .. }) } }
     if !cmds.is_empty() { return v.execute(mut ui, cmds, before) }

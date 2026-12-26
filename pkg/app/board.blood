@@ -130,7 +130,11 @@ pub struct BoardView {
     /// Files that were written for the copies that are being dragged.
     copy_files: Vec<str> = []
     last_frame_ns: u64 = 0
+    /// The frames of a second while something moves, and 0 at rest.
     fps: f32 = 0.0
+    /// The last frame that something moved in, and when the pointer dragged something last.
+    last_active_ns: u64 = 0
+    dragged_ns: u64 = 0
     stats: FrameStats
     /// How often the textures were lost when these were painted.
     losses: u64 = 0
@@ -195,6 +199,8 @@ pub fn BoardView.enter(mut v: BoardView, modifiers: mac.ModifiersState, theme: r
     v.theme = theme
     v.set_modifiers(modifiers)
     v.last_frame_ns = 0
+    v.last_active_ns = 0
+    v.fps = 0.0
     v.sync_manager()
     let stale = std.mem.take(mut v.stale)
     v.reload(stale)
