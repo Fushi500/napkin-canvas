@@ -13,6 +13,7 @@ priv const CLIENT_TASKS: u64 = 3
 
 /// What a server needs while it serves.
 pub bundle ServeServices = {
+    mac.ImageIo,
     sk.Lib,
     std.os.Libc,
     std.sys.Clock,

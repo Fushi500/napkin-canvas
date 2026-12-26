@@ -14,9 +14,10 @@ pub const OPERATIONS: [str; 39] = [
     "file.write",
 ]
 
-/// What running an operation needs. `std.sys.Host`, `std.tasks.PoolTasks` and
+/// What running an operation needs. `std.sys.Host`, `std.tasks.PoolTasks`, `mac.ImageIo` and
 /// [[server.StoreEvents]] provide it.
 pub bundle OpServices = {
+    mac.ImageIo,
     model.StoreListener,
     std.sys.Clock,
     std.sys.Fs,

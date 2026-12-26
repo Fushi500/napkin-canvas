@@ -7,7 +7,7 @@ bundle WindowServices = { AppServices, server.ServeServices }
 /// What the machine provides. The server's threads read the environment, so it is the snapshot.
 bundle Machine = {
     std.os.Libc, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live,
-    std.sys.Poll.Live, std.sys.Env.Snapshot, std.tasks.PoolTasks, watcher.FsEvents, gpu.Metal, mac.Sys, mac.Waker, sk.Lib,
+    std.sys.Poll.Live, std.sys.Env.Snapshot, std.tasks.PoolTasks, watcher.FsEvents, gpu.Metal, mac.ImageIo, mac.Sys, mac.Waker, sk.Lib,
 }
 
 @derive(Show)

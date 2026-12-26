@@ -3,8 +3,9 @@ namespace app
 
 /// The most a pasted picture may take.
 priv const MOST_PICTURE: u64 = 50 * 1024 * 1024
-/// The most files of one paste. They are copied while the window waits.
-priv const MOST_FILES: u64 = 100
+/// The most files of one paste. They are copied while the window waits, which a disk that shares what is
+/// the same does without writing them again.
+priv const MOST_FILES: u64 = 1000
 priv const PASTED_GAP: f64 = 20.0
 /// How far a picture is moved off one that lies exactly where it would go.
 priv const PASTED_STEP: f64 = 24.0
@@ -44,32 +45,51 @@ fn BoardView.paste_files(mut v: BoardView, mut ui: render.Ui, files: [str]) need
     v.show_toast(if files.len() == 1 { "Not pasted: ${refused[0]}" } else { "${refused.len()} of ${files.len()} not pasted: ${refused[0]}" })
 }
 
+/// The kinds that people know, of those `mac.is_supported_extension` has.
+priv fn picture_kinds() -> str { if std.os.target() is .MacOs { "PNG, JPEG, WebP, GIF, BMP, SVG, HEIC, AVIF or TIFF" } else { "PNG, JPEG, WebP, GIF, BMP or SVG" } }
+
 /// The card for a copied file, which goes into the board's folder unless it is there already.
 fn BoardView.take_file(mut v: BoardView, file: str) -> Result<model.CardAddInput, str> needs { AppServices } {
     let name = file_name(file) ?? file.clone()
-    if !is_drawn(name) { return .Err("$name is not a PNG, JPEG, WebP, GIF, BMP or SVG picture") }
+    if !mac.is_supported_extension(name_parts(name).1) { return .Err("$name is not a ${picture_kinds()} picture") }
     let real = canonical(file)
     let info = std.sys.Fs.stat(real) catch { _ => return .Err("$name cannot be read") }
     if !(info.kind is .File) { return .Err("$name cannot be read") }
     if info.len > MOST_PICTURE { return .Err("$name is larger than 50 MB") }
-    let bytes = std.sys.Fs.read(real) catch { _ => return .Err("$name cannot be read") }
-    if !real.starts_with("${canonical(v.folder)}/") { return v.keep_picture(name, bytes) }
-    if v.manager.can_show(real) { .Ok(picture_card(real, bytes)) } else { .Err("$name is damaged") }
+    let size = server.picture_frame(real) catch { _ => return .Err("$name cannot be read") }
+    let .Some(frame) = size else { return .Err("$name is damaged") }
+    if real.starts_with("${canonical(v.folder)}/") { return .Ok(picture_card(real, frame)) }
+    let path = match move v.place_for_picture(name) {
+        .Ok(path) => path
+        .Err(why) => return .Err(why)
+    }
+    let _ = std.sys.Fs.copy_file(real, path) catch { _ => return .Err("$name cannot be saved in ${v.short_path(std.path.join(v.folder, "images"))}") }
+    .Ok(picture_card(path, frame))
 }
 
-/// Writes a picture into `images` in the board's folder, never over a file that is there.
+/// Writes a picture into `images` in the board's folder.
 fn BoardView.keep_picture(mut v: BoardView, name: str, bytes: [u8]) -> Result<model.CardAddInput, str> needs { AppServices } {
-    let dir = std.path.join(v.folder, "images")
-    std.sys.Fs.make_dir_all(dir) catch { _ => return .Err("the folder ${v.short_path(dir)} cannot be made") }
-    let path = std.path.join(canonical(dir), free_name(dir, name))
-    std.sys.Fs.write_atomic(path, bytes) catch { _ => return .Err("$name cannot be saved in ${v.short_path(dir)}") }
-    if v.manager.can_show(path) { return .Ok(picture_card(path, bytes)) }
+    let path = match move v.place_for_picture(name) {
+        .Ok(path) => path
+        .Err(why) => return .Err(why)
+    }
+    std.sys.Fs.write_atomic(path, bytes) catch { _ => return .Err("$name cannot be saved in ${v.short_path(std.path.join(v.folder, "images"))}") }
+    let size: Option<Option<(f64, f64)>> = (try server.picture_frame(path)).ok()
+    if size is .Some(.Some(frame)) { return .Ok(picture_card(path, frame)) }
     std.sys.Fs.remove(path) ?? ()
     .Err("$name is damaged")
 }
 
-priv fn picture_card(path: str, bytes: [u8]) -> model.CardAddInput {
-    let (w, h) = server.picture_frame(bytes)
+/// Where a picture goes in `images` in the board's folder, never over a file that is there.
+fn BoardView.place_for_picture(v: BoardView, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let dir = std.path.join(v.folder, "images")
+    std.sys.Fs.make_dir_all(dir) catch { _ => return .Err("the folder ${v.short_path(dir)} cannot be made") }
+    .Ok(std.path.join(canonical(dir), free_name(dir, name)))
+}
+
+/// What is on it shows once a worker has unpacked the file.
+priv fn picture_card(path: str, frame: (f64, f64)) -> model.CardAddInput {
+    let (w, h) = frame
     model.CardAddInput {
         kind: .Image, w: .Some(w), h: .Some(h), exact: true, image: .Some(path.clone()),
         title: .Some(name_parts(file_name(path) ?? "").0),
@@ -132,14 +152,6 @@ priv fn in_rows(cards: [model.CardAddInput], columns: u64) -> (Vec<model.Point>,
         x += w + PASTED_GAP
     }
     (places, width, y + tall)
-}
-
-/// Whether an image card draws files of this kind.
-priv fn is_drawn(name: str) -> bool {
-    match name_parts(name).1 {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => true
-        _ => false
-    }
 }
 
 /// `name`, or `name` with the first number after it that no file in `dir` has.

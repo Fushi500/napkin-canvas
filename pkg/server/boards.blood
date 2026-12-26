@@ -266,6 +266,7 @@ fn closed_board(name: str) -> ServerError { ServerError.gone("The board ${debug_
 
 /// What running operations takes on top of a board: its listener is provided here.
 bundle RouteServices = {
+    mac.ImageIo,
     std.sys.Clock,
     std.sys.Fs,
     std.sys.Process,
@@ -387,7 +388,7 @@ pub fn Boards.serve(b: Boards) needs { ServeServices } {
 
 /// Everything but the rendering, until stopped.
 priv fn Boards.serve_requests(b: Boards)
-needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
+needs { mac.ImageIo, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
     provide { web.Handler = Routes(b) } {
         scope {
             let background = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
