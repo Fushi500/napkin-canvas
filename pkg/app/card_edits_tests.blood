@@ -200,3 +200,44 @@ test "a slide is copied as a picture of twice its size, and an image as the PNG 
         assert not_made(v.image_png("https://example.com/a.png")) == "this image is not in a file"
     }
 }
+
+test "arrow keys move the selected cards and the bracket keys order them, and undo takes each back" {
+    provide { std.sys.Host, gpu.Metal, mac.ImageIo, mac.Sys, mac.Waker, sk.Lib } {
+        let temp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let running = server_in(canonical(temp.path()), "keys", false)?
+        defer running.close()
+        let notes = with_cards([
+            card("a", .Note, 0.0, 0.0, 200.0, 100.0), card("b", .Note, 100.0, 50.0, 200.0, 100.0), card("c", .Note, 900.0, 0.0, 200.0, 100.0),
+        ])
+        provide { model.StoreListener = model.StoreListener.Silent } { running.state.store.save("keys", notes)? }
+        let v = quiet_view(running)?
+        defer BoardView.free(move v)
+        let ui = render.Ui.new()
+        defer render.Ui.free(move ui)
+
+        v.it.selected_cards = ["a", "c"]
+        v.on_shortcut(mut ui, "ArrowRight", false, false, false)
+        v.on_shortcut(mut ui, "ArrowDown", false, true, false)
+        assert pos(v.board, "a") == (1.0, 10.0) && pos(v.board, "b") == (100.0, 50.0) && pos(v.board, "c") == (901.0, 10.0)
+        v.it.selected_cards = ["a"]
+        v.on_shortcut(mut ui, "]", false, false, false)
+        assert ids(v.board) == ["b", "c", "a"] && v.sync.saves == 3
+        // It is in front already.
+        v.on_shortcut(mut ui, "]", false, false, false)
+        assert v.sync.saves == 3
+        v.on_shortcut(mut ui, "[", false, false, false)
+        assert ids(v.board) == ["a", "b", "c"]
+
+        v.on_shortcut(mut ui, "z", true, false, false)
+        assert ids(v.board) == ["b", "c", "a"]
+        v.on_shortcut(mut ui, "z", true, false, false)
+        assert ids(v.board) == ["a", "b", "c"] && pos(v.board, "a") == (1.0, 10.0)
+        // Both nudges are one step.
+        v.on_shortcut(mut ui, "z", true, false, false)
+        assert pos(v.board, "a") == (0.0, 0.0) && pos(v.board, "c") == (900.0, 0.0)
+        v.on_shortcut(mut ui, "z", true, true, false)
+        v.on_shortcut(mut ui, "z", true, true, false)
+        assert pos(v.board, "a") == (1.0, 10.0) && ids(v.board) == ["b", "c", "a"]
+    }
+}
