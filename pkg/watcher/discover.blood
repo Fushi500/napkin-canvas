@@ -137,7 +137,11 @@ pub fn page_title(html: str) -> Option<str> { title_from_tags(scan_tags(html)) }
 /// (including linked stylesheets), falling back to `.None` if unreadable or unspecified.
 pub fn detect_viewport(path: str) -> Option<[u32; 2]> needs { std.sys.Fs } {
     let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
-    let html: str = std.text.from_utf8_lossy(bytes)
+    viewport_from_html(path, std.text.from_utf8_lossy(bytes))
+}
+
+/// Detects the viewport from HTML already read, resolving stylesheets relative to the file.
+pub fn viewport_from_html(path: str, html: str) -> Option<[u32; 2]> needs { std.sys.Fs } {
     let tags: Vec<Tag> = scan_tags(html)
     if viewport_from_meta(tags) is .Some(size) { return .Some(size) }
     let cache: CssCache = CssCache.new()
