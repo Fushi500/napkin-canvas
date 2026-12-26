@@ -40,6 +40,7 @@ pub fn post_key(key: u32, held: ModifiersState, pressed: bool, characters: str, 
 
 /// Says which modifiers are down, as a change of them does before the next key or click. Returns their bits.
 priv fn post_held(held: ModifiersState) -> u32 needs { Sys } {
+    if !(std.os.target() is .Linux) { return 0 }
     let bits: u32 = 0
     if held.shift { bits |= 1 }
     if held.control { bits |= 2 }

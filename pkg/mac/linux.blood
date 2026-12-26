@@ -60,6 +60,7 @@ priv const TOO_LARGE: u64 = 18_446_744_073_709_551_615
 
 /// `Err` when it has more than `most` bytes.
 fn pasted(what: u32, most: u64) -> Result<Option<Vec<u8>>, ()> needs { Win } {
+    if !(std.os.target() is .Linux) { return .Ok(.None) }
     let len: u64 = 0
     let from = Win.paste(what, most, mut len)
     if len == TOO_LARGE { return .Err(()) }
@@ -75,6 +76,7 @@ fn pasted_text(what: u32) -> Option<str> needs { Win } {
     }
 }
 fn copy_linux(what: u32, bytes: [u8], text: str) -> bool needs { Win } {
+    if !(std.os.target() is .Linux) { return false }
     let other = std.bytes.of_str(text)
     Win.copy(what, bytes, bytes.len(), other, other.len()) != 0
 }
@@ -82,6 +84,7 @@ fn copy_linux(what: u32, bytes: [u8], text: str) -> bool needs { Win } {
 // ---- Dialogs
 
 fn ask_portal(save: bool, title: str, dir: str, name: str) -> Option<u64> needs { Win } {
+    if !(std.os.target() is .Linux) { return .None }
     let token = Win.ask(if save { 1 } else { 0 }, std.bytes.of_str("$title\0"), std.bytes.of_str("$dir\0"), std.bytes.of_str("$name\0"))
     if token != 0 { .Some(token) } else { .None }
 }
@@ -102,6 +105,7 @@ priv fn parts(bytes: [u8]) -> Vec<str> {
 }
 
 fn next_linux(timeout_ns: u64) -> Option<Event> needs { Win } {
+    if !(std.os.target() is .Linux) { return .None }
     let said = Said {}
     if Win.next(timeout_ns, mut said) == 0 { return .None }
     let text = std.bytes.Bytes.zeroed(said.len)
@@ -188,6 +192,7 @@ priv const OPEN_ALREADY: u32 = 3
 priv const NOT_BUILT: u32 = 4
 
 fn open_linux(config: WindowConfig) needs { Win } fails { Error } {
+    if !(std.os.target() is .Linux) { fail .NotBuilt }
     let (x, y) = config.position ?? (0.0, 0.0)
     let title = std.bytes.of_str(config.title)
     let how = Win.open(Wanted {
