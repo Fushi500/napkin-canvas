@@ -66,7 +66,9 @@ You need a Mac with Apple Silicon and macOS 15 or later. Paste this line into th
 curl -fsSL https://raw.githubusercontent.com/rassul-red/napkin-canvas/main/install.sh | sh
 ```
 
-[The script](install.sh) downloads the newest release, checks that it arrived whole, puts the app into `/Applications` (or `~/Applications`, if you may not write there) and links the command `napkin` into `~/.local/bin`. Run the same line again to update.
+[The script](install.sh) downloads the newest release, checks that it arrived whole, puts the app into `/Applications` (or `~/Applications`, if you may not write there) and links the command `napkin` into `~/.local/bin`.
+
+To update, press the small **Update** button that the app shows when there is a newer version: it opens again with your tabs. **Check for Updates…** in the app menu, `napkin update` [in a terminal](docs/CLI.md#updating) and the line above work too.
 
 The app starts on the home screen, which shows your boards. On the first start you can open an example deck there.
 

@@ -55,7 +55,7 @@ Install the Blood toolchain named in `workspace.blood` (see [CONTRIBUTING.md](CO
 | `watcher` | The debounced file watcher, and telling the app's own writes from outside edits | `lib.blood` |
 | `web`, `server` | HTTP and SSE, and every operation agents call | `routes.blood`, `collab.blood` |
 | `mcp` | The stdio MCP bridge: tool names, schemas, descriptions, the `initialize` instructions | `tools.blood`, `server.blood` |
-| `app` | The macOS window: event loop, tabs, input, edit mode, home screen, saving | `shell.blood`, `tabs.blood`, `board.blood`, `input.blood`, `home.blood` |
+| `app` | The macOS window: event loop, tabs, input, edit mode, home screen, saving, updates | `shell.blood`, `tabs.blood`, `board.blood`, `input.blood`, `home.blood`, `update.blood` |
 | `napkin` | The `napkin` binary and its subcommands | `main.blood` |
 | `gfx`, `gpu` | Drawings as plain values, and playing them on the graphics card for the window. `render/gpu_tests.blood` compares the result with `ras` | `gfx/canvas.blood`, `gpu/play.blood` |
 | `ras`, `shot`, `ot`, `pix` | Pixels on the CPU, a recording as a finished picture, font files and shaping, picture files | `ras/canvas.blood`, `shot/shot.blood`, `ot/face.blood`, `pix/photo.blood` |

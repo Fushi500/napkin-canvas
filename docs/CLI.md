@@ -6,6 +6,7 @@ On a Mac [the installer](../README.md#get-it-running) links it into `~/.local/bi
 
 - [Commands](#commands)
 - [Examples](#examples)
+- [Updating](#updating)
 - [PDF export](#pdf-export)
 - [Environment variables](#environment-variables)
 
@@ -23,8 +24,9 @@ On a Mac [the installer](../README.md#get-it-running) links it into `~/.local/bi
 | `napkin patch FILE --selector CSS` | Changes one element in the file: `--text`, `--style K=V` (can be repeated; `K=` removes it), `--nudge DX,DY`, `--resize W,H` (`640,` or `,360` for one side), `--hide`, `--show` or `--delete`. `--dry-run` only shows the change. `--json`. |
 | `napkin api OP [JSON]` | Calls one operation of the server and prints the answer. The JSON can be written on the line, read from stdin (`-`) or from a file (`@file.json`). Names of MCP tools such as `board_get` work too. `--board` names the open board to ask by name, folder or id, the one in front if not given. `--fields` prints what the operation takes and needs no server. |
 | `napkin bench` | Measures the engine: see [Benchmarks](BENCHMARKS.md). |
+| `napkin update` | Puts the newest release in the place of the installed app. `--check` only says whether there is one. See [Updating](#updating). |
 
-`shot`, `pdf`, `inspect` and `patch` work on files directly and need no server. Everything except the window also runs on Linux.
+`shot`, `pdf`, `inspect` and `patch` work on files directly and need no server. Everything except the window and `napkin update` also runs on Linux, and `napkin update --check` does too.
 
 An error prints `error: …` to stderr and ends with code 1. A wrong option ends with code 2. `napkin api` ends with code 1 when the server answers with an error.
 
@@ -81,6 +83,22 @@ Open one:   napkin open <folder>   (or by name: napkin open "pitch-deck")
 This list:  ~/.napkin/boards.json
 ```
 
+## Updating
+
+```text
+$ napkin update --check
+Update available: 0.5.0 (current: 0.4.0)
+
+$ napkin update
+Downloading Napkin Canvas 0.5.0…
+Updated Napkin Canvas to 0.5.0
+The app is /Applications/Napkin Canvas.app
+```
+
+It downloads the newest release from GitHub, compares its checksum with `SHA256SUMS`, checks the signature and the version of the app inside, and then puts it in the place of the old one in one step. When anything is wrong, or you press Ctrl+C, the old app stays. If the app is open, quit it and open it again to use the new version.
+
+The app does the same by itself: it looks for a newer version once when it opens, asks GitHub for nothing but `SHA256SUMS`, and says nothing when there is none. Otherwise a small **Update** button appears, and a press on it installs the new version, saves everything and opens the app again with your tabs. **Check for Updates…** in the app menu looks at once. `NAPKIN_NO_UPDATE_CHECK=1` turns the look at the start off.
+
 ## PDF export
 
 There are several ways to export a PDF, and all of them use the same writer, [`pdfw`](../pkg/pdfw):
@@ -122,4 +140,6 @@ An option on the command line wins over the variable.
 | `NAPKIN_ALLOW_INSECURE_NO_AUTH`, `NAPKIN_ALLOWED_ORIGINS`, `NAPKIN_PUBLIC_URL` | `serve` | For servers on a network: see [deploy/README.md](../deploy/README.md) |
 | `NAPKIN_HOME` | all | The folder of the boards list and its pictures, `~/.napkin` if not set |
 | `NAPKIN_LOG` | `open`, `serve` | The lines with `INFO` on stderr: they are shown unless this is `warn`, `error` or `off` |
+| `NAPKIN_NO_UPDATE_CHECK` | `open` | `1` keeps the app from looking for a newer version when it opens |
+| `NAPKIN_DOWNLOAD`, `NAPKIN_APP_DIR`, `NAPKIN_BIN_DIR` | `update`, `open` | For tests of an update: where the files of a release are (an address or a folder), and what stands for `/Applications` and `~/.local/bin` |
 | `NAPKIN_GPU` | `open` | `cpu` draws the window without the graphics card, to find out whether a fault comes from it |
