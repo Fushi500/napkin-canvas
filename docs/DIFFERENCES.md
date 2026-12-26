@@ -23,7 +23,7 @@ at the first try and the last one after a repair, so that all 60 are right now, 
 
 - PNG, JPEG, WebP, GIF, BMP, ICO and SVG are drawn. **AVIF is not**, and neither are HEIC, TIFF and JPEG XL. A `<picture>` or `image-set()` that offers
   another format falls back to it. This is so for every picture in a page, on a Mac as on Linux.
-- An image card, which lies on the board and not in a page, can show more. In the Mac app it also shows HEIC, AVIF and TIFF, which Apple's ImageIO reads.
+- An image card, which lies on the board and not in a page, can show more. On a Mac it also shows HEIC, AVIF and TIFF, which Apple's ImageIO reads.
   In the Web UI the browser draws it, so which of them show there depends on the browser.
 
 **SVG, all rare**
@@ -36,7 +36,7 @@ at the first try and the last one after a repair, so that all 60 are right now, 
 
 **Text**
 
-- **The fonts of the machine that draws count.** The Mac app has Apple's fonts. A server on Linux has only what is installed there, so `system-ui`,
+- **The fonts of the machine that draws count.** The app on a Mac has Apple's fonts. On Linux it has only what is installed there, so `system-ui`,
   Helvetica Neue or Apple's emoji look different from the same page on a Mac, and lines may break elsewhere. Put the fonts of a design into its folder.
 - On Linux words are not hyphenated by `hyphens: auto`; on a Mac they are. Chrome does the same until it has downloaded its dictionaries.
 - On Linux the system fonts IPAGothic and WenQuanYi Zen Hei look a little sharper at small sizes than in Chrome.

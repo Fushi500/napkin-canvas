@@ -12,7 +12,7 @@ Two kinds of agent land in this repository. Pick your case first.
 A native canvas for HTML artboards. Plain `.html` files in a folder are the design; the app lays
 them out on one board and repaints a file when it is saved. It is written in
 [Blood](https://blood-lang.org), with its own HTML and CSS engine and its own drawing. One workspace
-builds one binary, `napkin`: the macOS app, a headless server, an MCP bridge and the file commands
+builds one binary, `napkin`: the app for macOS and Linux, a headless server, an MCP bridge and the file commands
 (`shot`, `pdf`, `inspect`, `patch`). There is no browser engine and no JavaScript runtime anywhere
 in it. [ARCHITECTURE.md](ARCHITECTURE.md) has the long version.
 
@@ -28,6 +28,7 @@ Install the Blood toolchain named in `workspace.blood` (see [CONTRIBUTING.md](CO
 | Build the binary | `scripts/build.sh`, which writes `target/release/napkin` |
 | Headless smoke test | `target/release/napkin shot examples/demo-deck/01-cover.html -o /tmp/cover.png` (also `pdf examples/demo-deck -o /tmp/deck.pdf` and `inspect examples/demo-deck/02-overview.html`) |
 | The Mac app bundle | `scripts/build-app.sh`, which writes `target/Napkin Canvas.app` |
+| The Linux app | `scripts/install-linux.sh`, which puts the program, a launcher entry and the icon into `~/.local` |
 | The files of a release | `scripts/release.sh`, which writes the zip and `SHA256SUMS` into `target/release-files` ([how to release](CONTRIBUTING.md#releases)) |
 | Benchmarks | `target/release/napkin bench` |
 | The engine against Chrome | `tools/pages.py` for a folder of pages, `tools/wpt.py` for Web Platform Tests (see [Tools](#tools)) |
@@ -55,16 +56,16 @@ Install the Blood toolchain named in `workspace.blood` (see [CONTRIBUTING.md](CO
 | `watcher` | The debounced file watcher, and telling the app's own writes from outside edits | `lib.blood` |
 | `web`, `server` | HTTP and SSE, and every operation agents call | `routes.blood`, `collab.blood` |
 | `mcp` | The stdio MCP bridge: tool names, schemas, descriptions, the `initialize` instructions | `tools.blood`, `server.blood` |
-| `app` | The macOS window: event loop, tabs, input, edit mode, home screen, saving, updates | `shell.blood`, `tabs.blood`, `board.blood`, `input.blood`, `home.blood`, `update.blood` |
+| `app` | The window: event loop, tabs, input, edit mode, home screen, saving, updates | `shell.blood`, `tabs.blood`, `board.blood`, `input.blood`, `home.blood`, `update.blood` |
 | `napkin` | The `napkin` binary and its subcommands | `main.blood` |
 | `gfx`, `gpu` | Drawings as plain values, and playing them on the graphics card for the window. `render/gpu_tests.blood` compares the result with `ras` | `gfx/canvas.blood`, `gpu/play.blood` |
 | `ras`, `shot`, `ot`, `pix` | Pixels on the CPU, a recording as a finished picture, font files and shaping, picture files | `ras/canvas.blood`, `shot/shot.blood`, `ot/face.blood`, `pix/photo.blood` |
-| `sk`, `mac` | What the system is asked for, and AppKit and Metal | `sk/system.blood`, `mac/window.blood` |
+| `sk`, `mac` | What the system is asked for, and the window and the graphics card: AppKit and Metal, on Linux X11 and Vulkan | `sk/system.blood`, `mac/window.blood`, `mac/linux.blood`, `mac/native/` |
 | `reftest` | A program that compares pages with each other | `main.blood` |
 
 Also: `examples/` (two sets that the README, the tests and CI all use), `skills/napkin-canvas/`
 (the skill agents load to use the product), `recipes/` (optional starter CSS and SVG),
-`packaging/macos/` (the app bundle's `Info.plist` and icon), `deploy/` (Docker, Caddy, systemd),
+`packaging/` (the app bundle's `Info.plist`, the icon, the launcher entry for Linux), `deploy/` (Docker, Caddy, systemd),
 `install.sh` (what the README's one line runs: it installs the newest release),
 `docs/` (the pictures and the film in the README, and the pages it links to: [BOARD.md](docs/BOARD.md) on tools, shortcuts
 and editing, [CLI.md](docs/CLI.md) on commands and PDF export, [MCP.md](docs/MCP.md) on settings, tools and the HTTP API,
@@ -102,6 +103,7 @@ The README is for people who do not know the project: keep it short and put refe
 | `tools/pdf_pages.py`, `tools/pdfcmp.swift` | PDFs against our own pictures in MuPDF and poppler, and two PDFs against each other as macOS draws them |
 | `tools/window_parity.py` | Drives the window through a session, and that of another build beside it |
 | `tools/tabs_window.py` | The tabs in a real window: keys, dragging, restarts, agents, memory, idle, pictures. Its head has the line that runs it on one of GitHub's Macs |
+| `tools/linux_window.py` | The window on Linux, driven from outside: mouse and keys that X makes, accents, clipboard, files dragged in, the folder dialog, no graphics card. Brings its own Xvfb |
 | `tools/perf_images.py` | A board of 300 or 1,000 pictures in a real window, or in those of two builds: opening, frame times, memory, idle. Its head has the line that runs it on one of GitHub's Macs |
 | `tools/zoom_sharp.py` | How soon a 24-megapixel photo is sharp after somebody zooms in to it, in a real window or in those of two builds. The windows stay behind the others |
 | `tools/quiet_window.py` | Whether test windows can stay behind the others on this Mac |
@@ -150,8 +152,8 @@ HOME=$S NAPKIN_HOME=$S/.napkin NAPKIN_QA_SOCK=$S/qa.sock target/release/napkin o
 the app runs as. Each connection takes one JSON command and answers with the state of the screen after the next frame.
 The commands are `state`, `redraw`, `move`, `click`, `double_click`, `drag`, `wheel`, `click_hud`
 (by control id), `element_rect`, `shortcut`, `editor_key`, `ime_commit`, `quit`, and on the home screen
-`open_folder`. `real_key` and `real_mouse` post AppKit events to the program itself, which then go the way of real ones. The `state` answer includes `window_id`, so a picture of the window is
-`screencapture -x -o -l <window_id> out.png`.
+`open_folder`. `real_key` and `real_mouse` post events to the program itself, which then go the way of real ones: on a Mac from AppKit on, on Linux from the queue behind X. The `state` answer includes `window_id`, so a picture of the window is
+`screencapture -x -o -l <window_id> out.png`, and on Linux `import -window <window_id> out.png`.
 
 Set `NAPKIN_QA_QUIET=1` beside it when someone is using the Mac: the window opens behind all others, takes neither the
 keyboard nor the mouse and has no Dock icon; the socket works as before. `python3 -I tools/quiet_window.py` says whether
