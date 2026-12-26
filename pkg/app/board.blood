@@ -139,6 +139,8 @@ pub struct BoardView {
     /// How often the textures were lost when these were painted.
     losses: u64 = 0
     camera_moved_ns: Option<u64> = .None
+    /// Of a camera on the move, its last frames.
+    trail: Vec<Step> = []
     text_click: Option<TextClick> = .None
     card_editor: Option<CardEditor> = .None
     previewed_ns: u64 = 0

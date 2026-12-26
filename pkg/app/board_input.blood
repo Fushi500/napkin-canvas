@@ -352,7 +352,11 @@ fn BoardView.on_shortcut(mut v: BoardView, mut ui: render.Ui, key: str, primary:
     let cmds = v.it.on_shortcut(key, primary, shift, alt, mut v.board, viewport(), mut v.history)
     if copies { v.drop_copies() }
     // An undo is not a step of its own.
-    if jump { v.execute(mut ui, cmds, Before {}) } else { v.follow(mut ui, cmds, before) }
+    if jump { v.execute(mut ui, cmds, Before {}) } else {
+        v.follow(mut ui, cmds, before)
+        // It is where it was going already: there is no rest to wait for.
+        if before.camera is .Some(camera) && v.it.camera != camera { v.camera_moved_ns = .None }
+    }
 }
 
 /// A key while text is being typed. `letter` is the key's Latin letter whatever the layout.

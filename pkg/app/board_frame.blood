@@ -4,6 +4,10 @@ namespace app
 /// How long the camera counts as moving after its last step: until then textures are drawn as they
 /// are, and no sharper ones are asked for.
 priv const CAMERA_SETTLE_NS: u64 = 140_000_000
+/// Pictures are asked for as the camera will need them so much later, which is about how long a large one takes to unpack.
+priv const AHEAD_NS: u64 = 400_000_000
+/// How fast the camera moves is seen from its steps in this time.
+priv const TRAIL_NS: u64 = 80_000_000
 /// The pixels of photos are let go when no more were needed for this long and they are worth it.
 priv const UNPACKED_NS: u64 = 5_000_000_000
 priv const UNPACKED_BYTES: u64 = 32 * 1024 * 1024
@@ -14,7 +18,11 @@ priv const MOST_APART_NS: u64 = 50_000_000
 /// The board is at rest when nothing has moved for this long.
 priv const AT_REST_NS: u64 = 450_000_000
 
-/// How long an artboard's picture took: waiting for a worker, being painted, going to the graphics card, waiting for a frame.
+/// Where the camera was in a frame.
+@derive(Copy)
+priv struct Step { at_ns: u64, camera: model.Camera }
+
+/// How long an image took: waiting for a worker, being painted or unpacked, going to the graphics card, waiting for a frame.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct Wait {
@@ -110,7 +118,11 @@ pub fn BoardView.prepare(mut v: BoardView, mut frames: Frames, now: u64) -> bool
     if v.collect_photos(mut frames) { waiting = true }
     let (w, h) = viewport()
     let seen = render.visible_world_rect(v.it.camera, (w.to_f32(), h.to_f32()))
-    v.ask_photos(Look { seen, scale: (v.it.camera.z * mac.scale_factor()).to_f32(), fast, device: frames.device() })
+    let (next, into) = v.camera_ahead(now, fast)
+    v.ask_photos(Look {
+        seen, scale: (v.it.camera.z * mac.scale_factor()).to_f32(), fast, device: frames.device(),
+        next: render.visible_world_rect(next, (w.to_f32(), h.to_f32())), next_scale: (next.z * mac.scale_factor()).to_f32(), into,
+    })
     v.request_textures(fast, frames.device())
     v.note_photos()
     v.stats.textures_ms = ms(mac.now_ns() - now)
@@ -168,6 +180,35 @@ fn BoardView.advance(mut v: BoardView, now: u64, most: f64) -> bool {
     gliding
 }
 
+/// Where the camera is going to be if it moves on as it does, and the point it zooms in to.
+fn BoardView.camera_ahead(mut v: BoardView, now: u64, fast: bool) -> (model.Camera, Option<model.Point>) {
+    if !fast { v.trail.clear() }
+    while v.trail.len() > 1 && now.saturating_sub(v.trail[0].at_ns) > TRAIL_NS { let _ = v.trail.try_remove(0) }
+    let here = Step { at_ns: now, camera: v.it.camera }
+    let since = if v.trail.is_empty() { here } else { v.trail[0] }
+    v.trail.push(here)
+    if since.at_ns >= now { return (here.camera, .None) }
+    // The first step away from where it rested took no longer than that.
+    let took = std.num.min(now - since.at_ns, TRAIL_NS)
+    (moved_on(since.camera, here.camera, AHEAD_NS.to_f64() / took.to_f64()), zoomed_in_to(since.camera, here.camera))
+}
+
+/// The point of the board that is in the same place of the window with both cameras.
+priv fn zoomed_in_to(a: model.Camera, b: model.Camera) -> Option<model.Point> {
+    if !(b.z > a.z * 1.0001) { return .None }
+    .Some(model.Point.new((a.x - b.x) / (b.z - a.z), (a.y - b.y) / (b.z - a.z)))
+}
+
+/// After `times` as much again of what brought the camera from `a` to `b`: zoomed about the same point, or moved as far.
+priv fn moved_on(a: model.Camera, b: model.Camera, times: f64) -> model.Camera {
+    let k = b.z / a.z
+    if !(k.is_finite() && k > 0.0) { return b }
+    let z = std.f64.clamp(b.z * std.f64.exp(std.f64.ln(k) * times), model.MIN_ZOOM, model.MAX_ZOOM)
+    let far = z / b.z
+    let steps = if std.f64.abs(1.0 - k) < 0.000001 { times } else { (1.0 - far) / (1.0 - k) }
+    model.Camera { x: far * b.x + (b.x - k * a.x) * steps, y: far * b.y + (b.y - k * a.y) * steps, z }
+}
+
 /// What the screen shows in a second, within reason.
 priv fn most_fps(rate: f64) -> f64 { std.f64.clamp(rate, 60.0, 240.0) }
 
@@ -199,16 +240,19 @@ fn BoardView.collect_textures(mut v: BoardView, mut frames: Frames) -> bool need
             .Detail(ticket) => v.details.finish(done.id, ticket, image)
         }
         v.stats.pending = v.stats.pending.saturating_sub(1)
-        let now = std.perf.now_ns()
-        v.stats.longest_wait_ms = std.f64.max(v.stats.longest_wait_ms, ms(now.saturating_sub(asked)))
-        if v.stats.waits.len() >= WAITS { let _ = v.stats.waits.try_remove(0) }
-        v.stats.waits.push(Wait {
-            id, w, h, queue_ms: ms(taken.saturating_sub(asked)), paint_ms: ms(painted.saturating_sub(taken)), move_ms: ms(ready.saturating_sub(painted)),
-            frame_ms: ms(now.saturating_sub(ready)),
-        })
+        v.stats.longest_wait_ms = std.f64.max(v.stats.longest_wait_ms, ms(std.perf.now_ns().saturating_sub(asked)))
+        v.note_wait(id, w, h, asked, taken, painted, ready)
     }
     v.stats.uploaded = uploaded
     std.sync.Shared.with(v.links.pool, { p => p.raster.has_results() })
+}
+
+fn BoardView.note_wait(mut v: BoardView, id: str, w: i32, h: i32, asked: u64, taken: u64, painted: u64, ready: u64) {
+    if v.stats.waits.len() >= WAITS { let _ = v.stats.waits.try_remove(0) }
+    v.stats.waits.push(Wait {
+        id: id.clone(), w, h, queue_ms: ms(taken.saturating_sub(asked)), paint_ms: ms(painted.saturating_sub(taken)), move_ms: ms(ready.saturating_sub(painted)),
+        frame_ms: ms(std.perf.now_ns().saturating_sub(ready)),
+    })
 }
 
 /// Asks the workers for the images this camera needs.

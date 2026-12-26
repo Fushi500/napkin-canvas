@@ -23,6 +23,8 @@ priv const CF_I64: i64 = 4
 priv const CF_UTF8: u32 = 0x0800_0100
 /// `kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big`. A canvas cannot have colours that are not premultiplied.
 priv const RGBA_PREMULTIPLIED: u32 = 1 | 4 << 12
+/// `kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little`, as textures have them.
+priv const BGRA_PREMULTIPLIED: u32 = 2 | 2 << 12
 /// `kCGBlendModeCopy`
 priv const BLEND_COPY: i32 = 17
 
@@ -109,13 +111,41 @@ priv fn fitted(bytes: [u8], max_edge: u32) -> Option<DecodedImage> needs { Image
     let pool = ImageIo.push_pool()
     defer ImageIo.pop_pool(pool)
     let .Some((image, w, h)) = unpacked(bytes, max_edge.to_u64()) else { return .None }
-    let .Some(canvas) = drawn(move image, w, h) else { return .None }
+    let .Some(canvas) = drawn(move image, w, h, RGBA_PREMULTIPLIED) else { return .None }
     defer drop_ref(move canvas)
     let .Some(pixels) = ImageIo.canvas_pixels(canvas) else { return .None }
     let size = w * h * 4
     let rgba = Vec.zeroed_u8(size)
     let _ = ImageIo.load_pixels(mut rgba, pixels, size)
     .Some(DecodedImage { w: w.to_u32(), h: h.to_u32(), opaque: all_opaque(rgba), rgba, premultiplied: true })
+}
+
+/// An unpacked picture in the system's own memory: blue, green, red and alpha bytes in sRGB, premultiplied, the top row
+/// first and no gaps. `mac.metal.write_canvas` has it in a texture without another copy, which for 24 million px are 96 MB each.
+pub linear struct Canvas { priv of: Owned, priv at: Addr, pub w: u32, pub h: u32 }
+
+/// What `decode_thumbnail` would give. It ends with `free`.
+pub fn unpack_canvas(bytes: [u8], max_edge: u32) -> Option<Canvas> needs { ImageIo } {
+    if std.os.target() is .MacOs { fitted_canvas(bytes, max_edge) } else { .None }
+}
+priv fn fitted_canvas(bytes: [u8], max_edge: u32) -> Option<Canvas> needs { ImageIo } {
+    let pool = ImageIo.push_pool()
+    defer ImageIo.pop_pool(pool)
+    let .Some((image, w, h)) = unpacked(bytes, max_edge.to_u64()) else { return .None }
+    let .Some(canvas) = drawn(move image, w, h, BGRA_PREMULTIPLIED) else { return .None }
+    let .Some(at) = ImageIo.canvas_pixels(canvas) else {
+        drop_ref(move canvas)
+        return .None
+    }
+    .Some(Canvas { of: move canvas, at, w: w.to_u32(), h: h.to_u32() })
+}
+pub fn Canvas.free(move c: Canvas) needs { ImageIo } {
+    let Canvas { of, .. } = move c
+    if std.os.target() is .MacOs { drop_ref(move of) } else {
+        // There is none: nothing else has `CFRelease`
+        let Owned { raw } = of
+        let _ = raw
+    }
 }
 
 /// The whole picture, upright.
@@ -256,11 +286,11 @@ priv fn how_to_unpack(edge: u64) -> Option<Owned> needs { ImageIo } {
 priv fn raw_of(o: Owned) -> u64 { o.raw }
 
 /// A canvas with `image` over all of it.
-priv fn drawn(move image: Owned, w: u64, h: u64) -> Option<Owned> needs { ImageIo } {
+priv fn drawn(move image: Owned, w: u64, h: u64, layout: u32) -> Option<Owned> needs { ImageIo } {
     defer drop_ref(move image)
     let .Some(space) = ImageIo.color_space(named(ImageIo.srgb_name())) else { return .None }
     defer drop_ref(move space)
-    let .Some(canvas) = ImageIo.canvas(0, w, h, 8, 4 * w, space, RGBA_PREMULTIPLIED) else { return .None }
+    let .Some(canvas) = ImageIo.canvas(0, w, h, 8, 4 * w, space, layout) else { return .None }
     ImageIo.blend(canvas, BLEND_COPY)
     ImageIo.draw_image(canvas, Rect { origin: Point { x: 0.0, y: 0.0 }, size: Size { width: w.to_f64(), height: h.to_f64() } }, image)
     .Some(move canvas)
