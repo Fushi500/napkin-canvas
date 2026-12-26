@@ -386,6 +386,8 @@ fn Screens.on_event(mut s: Screens, event: mac.Event, qa: Qa) -> bool needs { Ap
             s.press = .Nobody
             s.pass_on(event)
         }
+        .FilesHovered { x, y, count } => if s.showing == .Board { s.pass_on(.FilesHovered { x, y: y - strip_height(), count }) }
+        .FilesDropped { x, y, paths } => s.on_files_dropped(model.Point.new(x, y - strip_height()), paths)
         // The panel belongs to it, whatever shows by now.
         .DialogClosed { .. } => s.home.on_event(mut s.ui, event)
         _ => s.pass_on(event)
@@ -441,6 +443,19 @@ fn Screens.open_from_system(mut s: Screens, paths: [str]) needs { AppServices } 
         s.home.open_folder(if is_file(path) { std.path.parent(path) ?? path.clone() } else { path.clone() })
         if s.home.request.take() is .Some(.Open(record)) { s.open_board(record, .None) } else if s.home.toast.take() is .Some(why) { s.tell(why.text) }
     }
+}
+
+/// Files let go of over the window go onto the board in front. Over the boards a folder opens as one of them, and a
+/// page has the folder it is in opened.
+fn Screens.on_files_dropped(mut s: Screens, at: model.Point, paths: [str]) needs { AppServices } {
+    if s.showing == .Board {
+        let files: Vec<str> = paths.to_vec()
+        return s.pass_on(.FilesDropped { x: at.x, y: std.f64.max(at.y, 0.0), paths: files })
+    }
+    let boards: Vec<str> = []
+    for path in paths { if is_dir(path) || is_page(path) { boards.push(path.clone()) } }
+    if boards.is_empty() { return s.tell("Drop a folder here to open it as a board") }
+    s.open_from_system(boards)
 }
 
 // ---- pointer

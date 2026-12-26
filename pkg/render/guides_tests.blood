@@ -30,6 +30,25 @@ test "guides are lines of one point with ticks at their ends" {
     }
 }
 
+test "files held over the board put a frame around it, and a pill says what a drop does" {
+    provide { sk.Lib, std.sys.SystemFs } {
+        let ui = Ui.new()
+        for theme in [Theme.DARK, Theme.LIGHT] {
+            for count in [0u32, 1, 12] {
+                let c = gfx.Canvas.new(gfx.Rect.xywh(0.0, 0.0, 400.0, 300.0))
+                c.clear(theme.canvas_bg)
+                draw_drop_hint(mut c, mut ui, theme, (400.0, 300.0), count)
+                let s = Shot { targets: [], px: shot.pixels_of_picture(c.finish(), ui.images, 400, 300), w: 400 }
+                assert s.close(2, 150, theme.canvas_bg) && s.close(6, 150, theme.canvas_bg) == (count == 0)
+                let ink: u64 = 0
+                for y in 60..94u64 { for x in 80..320u64 { if s.close(x, y, theme.text) { ink += 1 } } }
+                assert (ink > 50) == (count > 0)
+            }
+        }
+        ui.free()
+    }
+}
+
 test "a gap shows its size, on its line or beside a short one" {
     provide { sk.Lib, std.sys.SystemFs } {
         let ui = Ui.new()

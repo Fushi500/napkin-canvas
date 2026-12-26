@@ -1,7 +1,8 @@
 /// The lines that show while a card is moved or resized, where it lines up with others and where the
-/// gaps between them are the same, and the menu of the cards that are selected.
+/// gaps between them are the same, what shows while files are held over the board, and the menu of the
+/// cards that are selected.
 ///
-/// Both are drawn in screen space, over what `draw_canvas_scene` has painted.
+/// All of them are drawn in screen space, over what `draw_canvas_scene` has painted.
 namespace render
 
 /// Background of the menu of a card (swallows clicks that miss its rows).
@@ -107,6 +108,28 @@ priv fn draw_gap_label(mut c: gfx.Canvas, mut ui: Ui, color: gfx.Color, l: Guide
     let r: SkRect = SkRect.xywh(cx - w / 2.0, cy - GUIDE_LABEL_H / 2.0, w, GUIDE_LABEL_H)
     draw_pill(mut c, r, color, .None)
     put_centered(mut c, mut ui, font, label, r.cx(), r.cy(), PURE_WHITE)
+}
+
+// ---- files over the board
+
+/// Between the edge of the window and the frame that says that files can be let go of.
+priv const DROP_EDGE: f32 = 6.0
+priv const DROP_PILL_H: f32 = 34.0
+
+/// Says what happens to `count` files from the Finder that are held over the board. `c` is in screen space.
+pub fn draw_drop_hint(mut c: gfx.Canvas, mut ui: Ui, theme: Theme, viewport: (f32, f32), count: u32) needs { sk.Lib } {
+    let wide: f32 = side_or_zero(viewport.0)
+    let high: f32 = side_or_zero(viewport.1)
+    if count == 0 || wide < DROP_EDGE * 4.0 || high < DROP_EDGE * 4.0 { return }
+    let frame: SkRect = SkRect.xywh(DROP_EDGE, DROP_EDGE, wide - DROP_EDGE * 2.0, high - DROP_EDGE * 2.0)
+    put_box(mut c, frame, 12.0, theme.accent.fade(0.08), theme.accent.fade(0.7))
+    let font: sk.Font = ui_font(ui, 13.0, .Bold)
+    let label: str = if count == 1 { "Drop 1 file to add to board" } else { "Drop $count files to add to board" }
+    let w: f32 = text_width(mut ui, font, label) + 36.0
+    // Out of the way of what the files are dropped on, and under the buttons at the top.
+    let r: SkRect = SkRect.xywh(((wide - w) / 2.0).floor(), HUD_MARGIN + BAR_H + 12.0, w, DROP_PILL_H)
+    draw_panel(mut c, theme, r, DROP_PILL_H / 2.0)
+    put_centered(mut c, mut ui, font, label, r.cx(), r.cy(), theme.text)
 }
 
 // ---- the menu of a card

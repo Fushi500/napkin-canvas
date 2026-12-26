@@ -102,6 +102,9 @@ pub fn BoardView.on_event(mut v: BoardView, mut ui: render.Ui, event: mac.Event)
             mac.request_redraw()
         }
         .Ime(.Commit(text)) => v.type_text(mut ui, text)
+        .FilesHovered { count, .. } => v.hover_files(count)
+        .FilesHoverLeft => v.hover_files(0)
+        .FilesDropped { x, y, paths } => v.drop_files(mut ui, model.Point.new(x, y), paths)
         // Coming back from System Settings, access may have been given back.
         .Focused(true) => v.retry_failed_loads()
         .Focused(false) => {

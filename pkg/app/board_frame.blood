@@ -330,6 +330,7 @@ pub fn BoardView.paint(v: BoardView, mut c: gfx.Canvas, mut ui: render.Ui, updat
         }
         render.draw_card_context_menu(mut c, mut ui, theme, size, menu, mut targets)
     }
+    if v.hovered_files > 0 { render.draw_drop_hint(mut c, mut ui, theme, size, v.hovered_files) }
     targets
 }
 

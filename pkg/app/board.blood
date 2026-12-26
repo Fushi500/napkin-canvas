@@ -113,6 +113,8 @@ pub struct BoardView {
     pdf_selected_only: bool = false
     /// The menu of the selected cards, while it is open.
     card_menu: Option<CardMenuState> = .None
+    /// How many files from the Finder are held over the board.
+    hovered_files: u32 = 0
     /// The pill of the update was pressed; the window installs it.
     pub wants_update: bool = false
     pub name: str
@@ -206,6 +208,7 @@ pub fn BoardView.leave(mut v: BoardView, mut ui: render.Ui) -> mac.ModifiersStat
     v.commit_text(mut ui)
     if v.it.drag.is_some() { v.pointer_up(mut ui, v.cursor) }
     let _ = v.close_menus()
+    v.hovered_files = 0
     v.hud_press = false
     v.minimap_drag = false
     v.middle_pan = false

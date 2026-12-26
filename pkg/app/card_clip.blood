@@ -293,11 +293,15 @@ priv fn copy_page(raw: str, folders: ClipFolders, mut input: model.CardAddInput,
     input.html_path = .Some(path.clone())
     input.revision = .Some(watcher.sha256_hex(html))
     if folders.same { return }
+    if left_behind(path, name, html) is .Some(why) { outcome.warnings.push(why.clone()) }
+}
+
+/// What to say of a page that was copied to `path` from another folder and needs a file that did not come along.
+priv fn left_behind(path: str, name: str, html: [u8]) -> Option<str> needs { std.sys.Fs } {
     for file in watcher.extract_linked_assets(path, std.text.from_utf8_lossy(html)) {
-        if is_file(canonical(file)) { continue }
-        outcome.warnings.push("$name needs ${file_name(file) ?? file.clone()}, which is not in this board's folder")
-        break
+        if !is_file(canonical(file)) { return .Some("$name needs ${file_name(file) ?? file.clone()}, which is not in this board's folder") }
     }
+    .None
 }
 
 /// What the copy of an image card shows.
