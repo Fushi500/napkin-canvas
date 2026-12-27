@@ -72,11 +72,11 @@ test "when the graphics card fails three times the CPU draws the window" {
 test "a graphics card that goes away and comes back draws the window again" {
     provide { gpu.Metal, sk.Lib } {
         if !(std.os.target() is .Linux) { return }
+        let first = mac.metal.new_device()
+        if first == 0 { return }
         let image = sk.Image.from_rgba(8, 8, true, Vec.zeroed_u8(8 * 8 * 4))
         let images = sk.Handles.new()
         let p = test_frame(images.image(image))
-        let first = mac.metal.new_device()
-        if first == 0 { return }
         let queue = mac.metal.new_queue(first)
         let target = mac.metal.new_texture(first, mac.PX_COLOR, 32, 16, 0, 1)
         let f = Frames.on(first, queue, "")

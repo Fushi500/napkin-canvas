@@ -223,18 +223,23 @@ static void free_chunk(Device* d, Chunk* c) {
 
 // ---- Commands
 
-static void hold(Commands* c, Obj* o) {
+static bool hold(Commands* c, Obj* o) {
     if (c->held_n == c->held_most) {
+        if (c->held_most > UINT32_MAX / 2) return false;
         uint32_t most = c->held_most ? c->held_most * 2 : 64;
         Obj** more = realloc(c->held, most * sizeof *more);
-        if (!more) abort(); // The graphics card would read what is gone
+        if (!more) return false;
         c->held = more, c->held_most = most;
     }
     atomic_fetch_add(&o->refs, 1);
     c->held[c->held_n++] = o;
+    return true;
 }
-static void hold_texture(Commands* c, Texture* t) {
-    if (atomic_exchange(&t->held_by, c->id) != c->id) hold(c, &t->o);
+static bool hold_texture(Commands* c, Texture* t) {
+    if (atomic_load(&t->held_by) == c->id) return true;
+    if (!hold(c, &t->o)) return false;
+    atomic_store(&t->held_by, c->id);
+    return true;
 }
 
 static void barrier(Commands* c, VkImage image, uint32_t level, uint32_t levels, VkImageLayout from, VkImageLayout to) {
@@ -886,17 +891,17 @@ static bool make_image(Device* d, Texture* t) {
     if (!t->view || (t->target && !t->top)) return false;
     pthread_mutex_lock(&d->lock);
     Commands* c = uploads(d);
-    if (c) {
+    bool ok = c && hold_texture(c, t);
+    if (ok) {
         // Clear, so that a part nobody wrote never shows what the memory had before
         VkClearColorValue none = {0};
         VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, t->levels, 0, 1};
         barrier(c, t->image, 0, t->levels, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         d->vkCmdClearColorImage(c->cb, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &none, 1, &all);
         to_rest(c, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        hold(c, &t->o);
     }
     pthread_mutex_unlock(&d->lock);
-    return c != NULL;
+    return ok;
 }
 uint64_t nkv_new_texture(uint64_t device, uint32_t format, uint32_t w, uint32_t h, uint32_t mips, uint32_t target) {
     Device* d = as(device, K_DEVICE);
@@ -932,14 +937,13 @@ uint32_t nkv_write(uint64_t texture, uint32_t x, uint32_t y, uint32_t w, uint32_
     Commands* c = uploads(d);
     VkBuffer from;
     uint64_t at;
-    uint8_t* to = c ? staged(d, c, size, &from, &at) : NULL;
+    uint8_t* to = c && hold_texture(c, t) ? staged(d, c, size, &from, &at) : NULL;
     if (to) {
         memcpy(to, bytes, size);
         VkBufferImageCopy part = {.bufferOffset = at, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageOffset = {x, y, 0}, .imageExtent = {w, h, 1}};
         barrier(c, t->image, 0, 1, at_rest(t), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         d->vkCmdCopyBufferToImage(c->cb, from, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &part);
         barrier(c, t->image, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, at_rest(t));
-        hold_texture(c, t);
         done = 1;
         if (c->waiting > MOST_WAITING) send_uploads(d, &gone);
     }
@@ -976,7 +980,7 @@ uint64_t nkv_new_pass(uint64_t commands, uint64_t target, uint32_t clear, double
     Texture* t = as(target, K_TEXTURE);
     if (!c || !t || t->o.dev != c->o.dev || c->o.dev->plain || c->pass.o.kind || !(t->target || t->of_window) || !t->top) return 0;
     Device* d = c->o.dev;
-    hold_texture(c, t);
+    if (!hold_texture(c, t)) return 0;
     if (!t->of_window) leave_rest(c, t, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     else barrier(c, t->image, 0, 1, at_rest(t), at_rest(t));
     VkRenderingAttachmentInfo into = {
@@ -998,14 +1002,14 @@ void nkv_pipeline(uint64_t pass, uint64_t pipeline) {
     Pass* p = as(pass, K_PASS);
     Pipeline* l = as(pipeline, K_PIPELINE);
     if (!p || !l || l->o.dev != p->o.dev) return;
-    hold(p->commands, &l->o);
+    if (!hold(p->commands, &l->o)) { atomic_store(&p->commands->state, FAILED); return; }
     p->o.dev->vkCmdBindPipeline(p->commands->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, l->pipeline);
 }
 void nkv_buffer(uint64_t pass, uint64_t buffer, uint64_t at, uint32_t slot) {
     Pass* p = as(pass, K_PASS);
     Buffer* b = as(buffer, K_BUFFER);
     if (!p || !b || b->o.dev != p->o.dev || slot < 1 || slot >= SLOTS || at >= b->size) return;
-    hold(p->commands, &b->o);
+    if (!hold(p->commands, &b->o)) { atomic_store(&p->commands->state, FAILED); return; }
     p->buffers[slot] = b, p->at[slot] = at;
     p->changed |= 1u << slot;
 }
@@ -1020,13 +1024,13 @@ void nkv_texture(uint64_t pass, uint64_t texture, uint32_t slot) {
     Pass* p = as(pass, K_PASS);
     Texture* t = as(texture, K_TEXTURE);
     if (!p || !t || slot >= IMAGES || !t->view || t == p->target || t->o.dev != p->o.dev) return;
-    hold_texture(p->commands, t);
+    if (!hold_texture(p->commands, t)) { atomic_store(&p->commands->state, FAILED); return; }
     p->images[slot] = t;
     p->changed |= 1u << (SLOTS + slot);
 }
 void nkv_quads(uint64_t pass, uint32_t first, uint32_t count) {
     Pass* p = as(pass, K_PASS);
-    if (!p || !count) return;
+    if (!p || !count || atomic_load(&p->commands->state) == FAILED) return;
     Device* d = p->o.dev;
     if (p->changed) {
         VkWriteDescriptorSet w[SLOTS + IMAGES + 1];
@@ -1066,7 +1070,7 @@ void nkv_make_mips(uint64_t commands, uint64_t texture) {
     Commands* c = as(commands, K_COMMANDS);
     Texture* t = as(texture, K_TEXTURE);
     if (!c || !t || t->o.dev != c->o.dev || c->o.dev->plain || t->levels < 2) return;
-    hold_texture(c, t);
+    if (!hold_texture(c, t)) { atomic_store(&c->state, FAILED); return; }
     barrier(c, t->image, 0, 1, at_rest(t), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     barrier(c, t->image, 1, t->levels - 1, at_rest(t), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     int32_t w = (int32_t)t->w, h = (int32_t)t->h;
@@ -1091,8 +1095,7 @@ uint32_t nkv_copy_whole(uint64_t commands, uint64_t from, uint64_t to) {
         return 1;
     }
     if (!a->image || !b->image) return 0;
-    hold_texture(c, a);
-    hold_texture(c, b);
+    if (!hold_texture(c, a) || !hold_texture(c, b)) return 0;
     leave_rest(c, a, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     leave_rest(c, b, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageCopy all = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .extent = {a->w, a->h, 1}};
@@ -1162,8 +1165,7 @@ uint32_t nkv_read(uint64_t texture, uint32_t x, uint32_t y, uint32_t w, uint32_t
     uint64_t queue = nkv_new_queue(number(d)), commands = nkv_new_commands(queue);
     Commands* c = as(commands, K_COMMANDS);
     bool ok = false;
-    if (c) {
-        hold_texture(c, t);
+    if (c && hold_texture(c, t)) {
         VkBufferImageCopy part = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageOffset = {x, y, 0}, .imageExtent = {w, h, 1}};
         leave_rest(c, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         d->vkCmdCopyImageToBuffer(c->cb, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b.buffer, 1, &part);

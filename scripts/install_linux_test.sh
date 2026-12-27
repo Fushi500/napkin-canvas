@@ -66,3 +66,27 @@ NAPKIN_BIN_DIR="$dir/elsewhere" does -r || fail "does not remove the other"
 [ ! -e "$dir/elsewhere/napkin" ] && [ ! -e "$XDG_DATA_HOME/napkin-canvas" ] || fail "-r left the other, or the list"
 does -r || fail "a second -r fails"
 echo "ok    -r takes away what it installed, and no more"
+
+list=$XDG_DATA_HOME/napkin-canvas/installed
+mkdir -p "$(dirname "$list")"
+printf 'unrelated   file\n' >"$dir/original"
+cp "$dir/original" "$dir/notes"
+ln -s "$dir/notes" "$list"
+does -r || true
+cmp -s "$dir/original" "$dir/notes" || fail "removal wrote through the list symlink"
+if does -b "$dir/napkin1"; then fail "installed with a linked list"; fi
+[ -L "$list" ] && [ ! -e "$bin/napkin" ] || fail "a linked list was replaced or files installed"
+rm "$list"
+cp "$dir/original" "$list"
+if does -b "$dir/napkin1"; then fail "installed over an unrelated list"; fi
+does -r || true
+cmp -s "$dir/original" "$list" || fail "changed an unrelated list"
+echo "ok    an unrelated list and the target of a linked list survive"
+
+rm "$list"
+does -b "$dir/napkin1" || fail "could not prepare a real list"
+mv "$list" "$dir/real"
+ln -s "$dir/real" "$list"
+if does -r; then fail "accepted a link to a real list"; fi
+cmp -s "$dir/napkin1" "$bin/napkin" && [ -f "$entry" ] && [ -f "$icon" ] || fail "removed files before checking the list"
+echo "ok    even a link to a valid list stops removal before it starts"

@@ -37,12 +37,26 @@ icon=$data/icons/hicolor/scalable/apps/napkin-canvas.svg
 list=$data/napkin-canvas/installed
 
 is_there() { [ -e "$1" ] || [ -L "$1" ]; }
+valid_list() {
+	[ ! -L "$data/napkin-canvas" ] || return 1
+	is_there "$list" || return 0
+	[ ! -L "$list" ] && [ -f "$list" ] && [ "$(stat -c '%u:%h' "$list")" = "$(id -u):1" ] || return 1
+	awk '
+		length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || substr($0, 65, 1) != " " { exit 1 }
+		! /\/(napkin|applications\/napkin-canvas[.]desktop|icons\/hicolor\/scalable\/apps\/napkin-canvas[.]svg)$/ { exit 1 }
+		END { if (!NR) exit 1 }
+	' "$list"
+}
+check_list() {
+	valid_list || { echo "error: $list is not a regular install list belonging to this user" >&2; exit 1; }
+}
+check_list
 line_of() { printf '%s %s\n' "$(sha256sum <"$1" | cut -d' ' -f1)" "$2"; }
 is_ours() { [ ! -L "$1" ] && [ -f "$1" ] && [ -f "$list" ] && grep -qxF -e "$(line_of "$1" "$1")" "$list"; }
 # What the list says about files in other places
 other_lines() {
-	[ ! -f "$list" ] || while read -r sum path; do
-		case "$path" in "$program" | "$entry" | "$icon") ;; *) printf '%s %s\n' "$sum" "$path" ;; esac
+	[ ! -f "$list" ] || while IFS= read -r record; do
+		case "${record#* }" in "$program" | "$entry" | "$icon") ;; *) printf '%s\n' "$record" ;; esac
 	done <"$list"
 }
 
@@ -70,9 +84,14 @@ if [ -n "$remove" ]; then
 		fi
 	done
 	if [ -f "$list" ]; then
-		others=$(other_lines)
-		if [ -n "$others" ]; then printf '%s\n' "$others" >"$list"; else
-			rm -f "$list"
+		staged_data=$(mktemp -d "$(dirname "$list")/.new.XXXXXX")
+		other_lines >"$staged_data/list"
+		if [ -s "$staged_data/list" ]; then
+			mv -T "$staged_data/list" "$list"
+		else
+			rm -f "$list" "$staged_data/list"
+			rmdir "$staged_data"
+			staged_data=""
 			rmdir "$(dirname "$list")" 2>/dev/null || true
 		fi
 	fi
@@ -101,6 +120,7 @@ if [ -z "$binary" ]; then
 fi
 version=$("$binary" --version)
 
+check_list
 mkdir -p "$(dirname "$program")" "$(dirname "$entry")" "$(dirname "$icon")" "$(dirname "$list")"
 # Each on the disk it goes to, so that it can be moved into place: whole or not at all, and a napkin that runs keeps the
 # file it was started from.
@@ -124,11 +144,11 @@ refuse_strangers
 # Until all three are in place both the old and the new ones are known, or a stop in between would leave strangers
 [ ! -f "$list" ] || cat "$list" >"$staged_data/both"
 cat "$staged_data/list" >>"$staged_data/both"
-mv "$staged_data/both" "$list"
-mv "$staged/program" "$program"
-mv "$staged_data/icon" "$icon"
-mv "$staged_data/entry" "$entry"
-mv "$staged_data/list" "$list"
+mv -T "$staged_data/both" "$list"
+mv -T "$staged/program" "$program"
+mv -T "$staged_data/icon" "$icon"
+mv -T "$staged_data/entry" "$entry"
+mv -T "$staged_data/list" "$list"
 tell_desktop
 echo "Installed $version: $program"
 echo "It is in the launcher as Napkin Canvas, and \`napkin open\` starts it from a terminal."

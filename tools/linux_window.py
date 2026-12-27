@@ -184,6 +184,11 @@ def clipboard():
     w = Window(deck()); big = ROOT / "big.png"; run(MAGICK, "-size", "1500x1100", "plasma:red-blue", big); have = lambda: len(w.state()["cards"]); w.to(700, 600)
     keys("n"); w.click(700, 600); give("UTF8_STRING", "olá, ação — 品牌".encode()); keys("ctrl+v"); w.until("text from another program goes into a note", lambda st: (st["card_editor"] or {}).get("text") == "olá, ação — 品牌", lambda st: st["card_editor"])
     keys("ctrl+a", "ctrl+c"); check("and back out", take("UTF8_STRING").decode() == "olá, ação — 品牌", take("UTF8_STRING")); keys("Escape", "Escape"); w.to(700, 700)
+    other = Client()
+    pairs = [other.atom(name) for i in range(17) for name in ("UTF8_STRING", f"COPY_{i}")]
+    other.put("PAIR", "ATOM_PAIR", 32, (ctypes.c_long * len(pairs))(*pairs), len(pairs))
+    other.ask("MULTIPLE", "PAIR")
+    check("an oversized MULTIPLE list is refused before copying", take("UTF8_STRING") and not other.get("COPY_0"))
     n = have(); give("image/png", big.read_bytes()); keys("ctrl+v"); w.until(f"a picture of {big.stat().st_size >> 20} MB becomes a card", lambda st: len(st["cards"]) == n + 1, lambda st: len(st["cards"]))
     n = have(); give("text/uri-list", f"file://{urllib.parse.quote(str(big))}\r\n".encode()); keys("ctrl+v"); w.until("a copied file becomes a card", lambda st: len(st["cards"]) == n + 1, lambda st: (len(st["cards"]), st["toast"]))
     keys("Escape"); c = w.card(); keys("shift+1"); time.sleep(0.6); w.click(*middle(w.card())); keys("ctrl+c"); n = have(); keys("ctrl+v"); w.until("cards are copied and pasted", lambda st: len(st["cards"]) == n + 1, lambda st: len(st["cards"]))
@@ -291,6 +296,14 @@ def rude():
     keys("Escape", "Escape"); w.to(700, 700); n = len(w.state()["cards"]); other.own(); from_ = time.time(); keys("ctrl+v"); w.state(); took = time.time() - from_
     check("who never says what is copied holds the window up once", took < 3.5, took); print("       for", round(took, 2), "s"); check("and nothing is pasted", len(w.state()["cards"]) == n)
     behind(Client().drip, {"text/uri-list": 3.5, "image/png": 30}); from_ = time.time(); keys("ctrl+v"); w.state(); took = time.time() - from_; check("all kinds that one paste asks for have five seconds together", 4.5 < took < 6.5, took); print("       for", round(took, 2), "s")
+    behind(Client().drip, {"text/uri-list": 3.5})
+    start = time.monotonic()
+    keys("ctrl+v")
+    time.sleep(2)
+    behind(Client().drip, {"image/png": 12})
+    w.state()
+    took = time.monotonic() - start
+    check("a different clipboard owner cannot extend a paste", 3.5 < took < 6.5, took)
     give("text/uri-list", f"file://{HERE / 'packaging/macos/icon.svg'}\r\n".encode()); keys("ctrl+v"); w.until("the next program is asked at once", lambda st: len(st["cards"]) == n + 1, lambda st: (len(st["cards"]), st["toast"])); check("rude: ends in order", w.quit() == 0)
 
 
@@ -365,6 +378,7 @@ static PFN_vkGetInstanceProcAddr real;
 static PFN_vkGetDeviceProcAddr real_of_device;
 static PFN_vkGetPhysicalDeviceSurfaceSupportKHR real_support;
 static PFN_vkAcquireNextImageKHR real_acquire;
+static PFN_vkQueuePresentKHR real_present;
 static PFN_vkCreateDevice real_create;
 static VkPhysicalDevice cards[16];
 static int card_n;
@@ -386,8 +400,13 @@ static VkResult acquire(VkDevice d, VkSwapchainKHR chain, uint64_t timeout, VkSe
     usleep(timeout / 1000);
     return VK_TIMEOUT;
 }
+static VkResult present(VkQueue queue, const VkPresentInfoKHR* info) {
+    if (getenv("FAIL_PRESENT")) return VK_ERROR_OUT_OF_DATE_KHR;
+    return real_present(queue, info);
+}
 static PFN_vkVoidFunction of_device(VkDevice d, const char* name) {
     PFN_vkVoidFunction f = real_of_device(d, name);
+    if (!strcmp(name, "vkQueuePresentKHR")) return real_present = (PFN_vkQueuePresentKHR)f, (PFN_vkVoidFunction)present;
     if (strcmp(name, "vkAcquireNextImageKHR")) return f;
     real_acquire = (PFN_vkAcquireNextImageKHR)f;
     return (PFN_vkVoidFunction)acquire;
@@ -411,12 +430,27 @@ def library(name):
 def cards():
     folder = deck(); stall = ROOT / "no-frames"; lose = ROOT / "no-card"; fake = ROOT / "fake"; fake.mkdir(); (fake / "cards.c").write_text(CARDS); built = run(shutil.which("clang") or "gcc", "-shared", "-fPIC", "-I", HERE / "pkg/mac/native", "-o", fake / "libvulkan.so.1", fake / "cards.c", "-ldl")
     if not check("the Vulkan that fails is built", built.returncode == 0, built.stderr): return
+    alloc = fake / "alloc"
+    built = run(shutil.which("clang") or "gcc", HERE / "pkg/mac/tools/vulkan_alloc_test.c", "-Wl,--wrap=realloc", "-ldl", "-pthread", "-o", alloc)
+    if check("the allocation test builds", built.returncode == 0, built.stderr):
+        result = run(alloc)
+        check("a failed allocation discards only the affected work", result.returncode == 0, (result.returncode, result.stderr))
     icd = json.loads(pathlib.Path("/usr/share/vulkan/icd.d/lvp_icd.json").read_text()); driver = library(icd["ICD"]["library_path"]); icds = []
     for i in range(2): icd["ICD"]["library_path"] = str(shutil.copy(driver, fake / f"card{i}.so")); icds.append(fake / f"card{i}.json"); icds[i].write_text(json.dumps(icd))
     env = dict(LD_LIBRARY_PATH=str(fake), REAL_VULKAN=library("libvulkan.so.1"), STALL=str(stall), LOSE=str(lose), VK_DRIVER_FILES=":".join(map(str, icds))); by_cpu = lambda w: w.state()["frame"]["byCpu"]; told = lambda home: (ROOT / home / "log.txt").read_text()
 
     w = Window(folder, home="second", CANNOT_SHOW="1", **env); time.sleep(0.7); good = w.picture("cards-second"); check("the second card draws when the first cannot show the window", not by_cpu(w) and "card 0 cannot show" in told("second") and "card 1 shows" in told("second"), told("second")); check("second: ends in order", w.quit() == 0, told("second")[-500:])
     w = Window(folder, home="neither", CANNOT_SHOW="2", **env); time.sleep(0.7); much = difference(good, w.picture("cards-neither")); check("the CPU draws when no card can", by_cpu(w) and "card 1 cannot show" in told("neither"), told("neither")); check("neither: the same picture", much < 1260000 * 0.004, much); check("neither: ends in order", w.quit() == 0, told("neither")[-500:])
+
+    w = Window(folder, home="present", CANNOT_SHOW="0", FAIL_PRESENT="1", **env)
+    # Asking for state would itself trigger a redraw.
+    end = time.monotonic() + 8
+    while True:
+        much = difference(good, w.picture("cards-present"))
+        if much < 1260000 * 0.004 or time.monotonic() >= end: break
+        time.sleep(0.2)
+    check("a card that takes frames but cannot show them gives way to the CPU", much < 1260000 * 0.004 and by_cpu(w), much)
+    check("present: ends in order", w.quit() == 0, told("present")[-500:])
 
     w = Window(folder, home="stall", CANNOT_SHOW="0", **env); time.sleep(0.7); check("a card draws", not by_cpu(w)); pic = ROOT / "pic.png"; run(MAGICK, "-size", "900x500", "plasma:red-blue", pic); w.to(700, 700); give("image/png", pic.read_bytes()); keys("ctrl+v"); w.until("a picture is on the board", lambda st: len(st["cards"]) == 5, lambda st: len(st["cards"])); keys("Escape", "shift+1"); w.to(700, 200); time.sleep(1.5); w.state(); before = w.picture("cards-before"); stall.touch(); x("click", 5, "click", 4); time.sleep(5)
     # Not asked for its state, which has it draw once more
@@ -447,7 +481,9 @@ def main():
     at_work = []
     for n, part in enumerate(a.only.split(",")):
         root = pathlib.Path(tempfile.mkdtemp(prefix=f"napkin-{part}-")).resolve(); r, wr = os.pipe()
-        screen = subprocess.Popen(["Xvfb", "-displayfd", str(wr), "-screen", "0", "1400x900x24", "-noreset"], pass_fds=[wr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); os.close(wr); number = os.read(r, 20).decode().strip(); os.close(r)
+        screen = subprocess.Popen(["Xvfb", "-displayfd", str(wr), "-screen", "0", "1400x900x24", "-noreset"], pass_fds=[wr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(wr)
+        with os.fdopen(r) as display: number = display.readline().strip()
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XMODIFIERS")}
         env.update(DISPLAY=f":{number}", XDG_RUNTIME_DIR=str(root), XDG_CURRENT_DESKTOP="GTK", XDG_SESSION_TYPE="x11", HOME=str(root), GTK_USE_PORTAL="0")
         said = open(root / "said", "w+"); args = [a.napkin, "--inside", str(root), "--only", part] + (["--out", str(OUT)] if OUT else [])
