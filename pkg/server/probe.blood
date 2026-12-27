@@ -24,31 +24,6 @@ priv fn words(s: str) -> Vec<str> {
     out
 }
 
-/// `<meta name="canvas-viewport" content="1920x1080">`.
-priv fn meta_viewport(html: str) -> Option<[u32; 2]> {
-    let at = find_ascii_ci(html, 0, "canvas-viewport")?
-    let end = find_byte(html, '>', at)?
-    let tag: str = html[at..end].clone()
-    let from = find_ascii_ci(tag, 0, "content=")? + 8
-    while from < tag.len() && (tag.byte(from) == '"' || tag.byte(from) == '\'') { from += 1 }
-    let to = from
-    while to < tag.len() && tag.byte(to) != '"' && tag.byte(to) != '\'' { to += 1 }
-    let value: str = tag[from..to].clone()
-    let cut: Option<(u64, u64)> = .None
-    for mark in ["x", "X", "×"] {
-        if index_of(value, mark) is .Some(i) { if cut.is_none() || i < (cut ?? (0, 0)).0 { cut = .Some((i, mark.len())) } }
-    }
-    let (gap, width) = cut?
-    let w = side(value[..gap])?
-    let h = side(value[gap + width..])?
-    .Some([w, h])
-}
-
-priv fn side(text: str) -> Option<u32> {
-    let n = parse_whole(text.trim())?
-    if n >= 1 && n <= 16_384 { .Some(n.to_u32()) } else { .None }
-}
-
 priv fn be(bytes: [u8], at: u64, len: u64) -> Option<u32> {
     if at + len > bytes.len() { return .None }
     let out: u32 = 0
@@ -158,12 +133,10 @@ priv fn rounded(x: f64) -> u32 {
     if whole >= 4_294_967_295.0 { std.u32.MAX } else { whole.to_u32() }
 }
 
-test "titles and meta viewports" {
+test "titles" {
     let html = "<html><HEAD><Title>  Hello &amp;\n world </title><meta name=\"canvas-viewport\" content=\"390x844\"></head></html>"
     assert html_title(html) == .Some("Hello & world")
-    assert meta_viewport(html) == .Some([390, 844])
     assert html_title("<p>no title</p>").is_none()
-    assert meta_viewport("<meta name=viewport content=width=device-width>").is_none()
 }
 
 test "image sizes" {
