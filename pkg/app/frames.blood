@@ -52,8 +52,8 @@ priv fn Frames.start(mut f: Frames, device: u64, queue: u64) -> bool needs { gpu
     !f.own.is_empty()
 }
 
-/// Goes on with the device the window has now, when it is another one: the graphics card went away and came back. What was
-/// uploaded is lost with the old one.
+/// Goes on with the device the window has now, when it is another one: the graphics card went away or came back, or another
+/// draws. What was uploaded is lost with the old one.
 fn Frames.move_to(mut f: Frames, device: u64, queue: u64) needs { gpu.Metal } {
     if device == f.device { return }
     f.device = device
@@ -61,7 +61,7 @@ fn Frames.move_to(mut f: Frames, device: u64, queue: u64) needs { gpu.Metal } {
     if (try f.own.pop()) is .Ok(old) { old.free() }
     f.losses += 1
     f.failures = 0
-    if !f.start(device, queue) { f.notice = .Some("the graphics card went away") }
+    if !f.start(device, queue) { f.notice = .Some("the graphics card went away or takes no frames") }
 }
 
 pub fn Frames.free(move f: Frames) needs { gpu.Metal, sk.Lib } {
@@ -95,6 +95,8 @@ pub fn Frames.keep_only(mut f: Frames, names: Vec<u32>) needs { gpu.Metal } { if
 pub fn Frames.begin(mut f: Frames) -> Option<Frame> needs { Drawing } {
     let asked = mac.now_ns()
     let .Some(drawable) = mac.next_drawable() else { return .None }
+    // This frame names what is lost with the old device
+    if mac.metal_device() != f.device { mac.request_redraw() }
     f.move_to(mac.metal_device(), mac.metal_queue())
     f.began_ns = mac.now_ns()
     f.waited_ns = f.began_ns - asked

@@ -217,18 +217,36 @@ class Client:
 
     def ask(s, kind, into): s.x.XConvertSelection(s.d, *map(ctypes.c_ulong, (s.atom("CLIPBOARD"), s.atom(kind), s.atom(into), s.w, 0))); s.x.XSync(s.d, 0)
 
-    def drip(s, seconds):
-        """Has text to give, and gives a byte of it a second, whether that is taken or not."""
-        s.own(); e = (ctypes.c_long * 24)(); put = lambda kind, form, data, n: (s.x.XChangeProperty(s.d, ctypes.c_ulong(to), ctypes.c_ulong(into), ctypes.c_ulong(s.atom(kind)), form, 0, data, n), s.x.XSync(s.d, 0)); to = None; end = time.time() + 60
-        while time.time() < end:
-            while s.x.XPending(s.d):
-                s.x.XNextEvent(s.d, e)
-                if e[0] & 0xffffffff != 30: continue
-                text = e[7] == s.atom("UTF8_STRING")
-                if text: to, into = e[5], e[8]; put("INCR", 32, (ctypes.c_long * 1)(99), 1); end = time.time() + seconds
-                s.x.XSendEvent(s.d, ctypes.c_ulong(e[5]), 0, ctypes.c_long(0), (ctypes.c_long * 24)(31, 0, 1, s.d.value, e[5], e[6], e[7], e[8] if text else 0, e[9])); s.x.XSync(s.d, 0)
-            time.sleep(1 if to else 0.02)
-            if to: put("UTF8_STRING", 8, b"x", 1)
+    def asked(s, kinds):
+        """Who asked for one of these kinds: window, kind, property, and how to answer. Others are told that there is none."""
+        e = (ctypes.c_long * 24)()
+        while s.x.XPending(s.d):
+            s.x.XNextEvent(s.d, e)
+            if e[0] & 0xffffffff != 30: continue
+            to, about, into, kind = e[5], (e[5], e[6], e[7]), e[8], next((k for k in kinds if s.atom(k) == e[7]), None); when = e[9]
+            answer = lambda into, about=about, when=when: (s.x.XSendEvent(s.d, ctypes.c_ulong(about[0]), 0, ctypes.c_long(0), (ctypes.c_long * 24)(31, 0, 1, s.d.value, *about, into, when)), s.x.XSync(s.d, 0))
+            if kind: yield to, kind, into, answer
+            else: answer(0)
+
+    def write(s, to, into, kind, form, data, n): s.x.XChangeProperty(s.d, ctypes.c_ulong(to), ctypes.c_ulong(into), ctypes.c_ulong(s.atom(kind)), form, 0, data, n); s.x.XSync(s.d, 0)
+
+    def drip(s, kinds):
+        """Gives a byte a second of each of these kinds, for so many seconds, whether that is taken or not."""
+        s.own(); going = []
+        while True:
+            for to, kind, into, answer in s.asked(kinds): s.write(to, into, "INCR", 32, (ctypes.c_long * 1)(99), 1); answer(into); going.append([to, into, kind, time.time() + kinds[kind], time.time() + 1])
+            for g in list(going):
+                if time.time() < g[4]: continue
+                g[4] += 1; more = time.time() < g[3]; s.write(g[0], g[1], g[2], 8, b"x", int(more))
+                if not more: going.remove(g)
+            time.sleep(0.02)
+
+    def late(s, seconds, text):
+        """Gives this text, so long after it was asked."""
+        s.own()
+        while True:
+            for to, kind, into, answer in s.asked(["UTF8_STRING"]): time.sleep(seconds); s.write(to, into, kind, 8, text, len(text)); answer(into)
+            time.sleep(0.02)
 
     def get(s, name, take=1):
         """Type and bytes of a property, which is taken away; None when it is not there."""
@@ -239,6 +257,9 @@ class Client:
 
     def send(s, to, kind, *five):
         e = (ctypes.c_long * 24)(33, 0, 1, s.d.value, to, s.atom(kind), 32, *five); s.x.XSendEvent(s.d, ctypes.c_ulong(to), 0, ctypes.c_long(0), e); s.x.XSync(s.d, 0)
+
+
+def behind(work, *args, wait=0.3): threading.Thread(target=work, args=args, daemon=True).start(); time.sleep(wait)
 
 
 def rude():
@@ -260,14 +281,16 @@ def rude():
     for name in names: other.ask("UTF8_STRING", name)
     time.sleep(0.5); w.state(); waiting = [n for n in names if other.get(n, take=0)]; more = held() - before; check("who asks 20 times and takes nothing is sent 16", waiting == names[:16], waiting); check("and they share one text", more < 4 * len(long), more); print("      ", more >> 10, "KB more for", len(long) >> 10, "KB of text")
     time.sleep(10.5); other.ask("UTF8_STRING", names[18]); time.sleep(0.3); check("after ten seconds others get their turn", other.get(names[18], take=0))
-    x("key", "ctrl+a", "BackSpace"); time.sleep(0.3); slow = Client(); threading.Thread(target=slow.drip, args=(12,), daemon=True).start(); time.sleep(0.3); from_ = time.time(); keys("ctrl+v"); st = w.state(); took = time.time() - from_
+    x("key", "ctrl+a", "BackSpace"); time.sleep(0.3); behind(Client().drip, {"UTF8_STRING": 12}); from_ = time.time(); keys("ctrl+v"); st = w.state(); took = time.time() - from_
     check("a text that never ends holds the window up for five seconds", took < 6.5, took); print("       for", round(took, 2), "s"); check("and none of it is pasted", (st["card_editor"] or {}).get("text") == "", st["card_editor"])
     give("UTF8_STRING", long.encode()); keys("ctrl+v"); w.until("what is copied next arrives whole while the other goes on", lambda st: (st["card_editor"] or {}).get("text") == long, lambda st: len((st["card_editor"] or {}).get("text") or ""))
+    x("key", "ctrl+a", "BackSpace"); time.sleep(0.3); behind(Client().late, 2.9, b"late"); x("key", "ctrl+v"); time.sleep(2.2); behind(Client().late, 1.4, b"right", wait=0.1); keys("ctrl+v"); w.until("who answers too late does not spoil the next paste", lambda st: (st["card_editor"] or {}).get("text") == "right", lambda st: (st["card_editor"] or {}).get("text"))
     for kind in ("ATOM_PAIR", "STRING"): other.put("PAIR", kind, 8, b"1234567", 7); other.ask("MULTIPLE", "PAIR"); time.sleep(0.1)
     other.put("XdndTypeList", "ATOM", 8, b"1234567", 7); other.send(w.id, "XdndEnter", other.w, 5 << 24 | 1, 0, 0, 0); other.send(w.id, "XdndPosition", other.w, 0, 0, 0, 0); time.sleep(0.2)
     check("lists that are none change nothing", w.p.poll() is None and w.state()["toast"] is None, w.p.poll()); other.send(w.id, "XdndLeave", other.w, 0, 0, 0, 0)
     keys("Escape", "Escape"); w.to(700, 700); n = len(w.state()["cards"]); other.own(); from_ = time.time(); keys("ctrl+v"); w.state(); took = time.time() - from_
     check("who never says what is copied holds the window up once", took < 3.5, took); print("       for", round(took, 2), "s"); check("and nothing is pasted", len(w.state()["cards"]) == n)
+    behind(Client().drip, {"text/uri-list": 3.5, "image/png": 30}); from_ = time.time(); keys("ctrl+v"); w.state(); took = time.time() - from_; check("all kinds that one paste asks for have five seconds together", 4.5 < took < 6.5, took); print("       for", round(took, 2), "s")
     give("text/uri-list", f"file://{HERE / 'packaging/macos/icon.svg'}\r\n".encode()); keys("ctrl+v"); w.until("the next program is asked at once", lambda st: len(st["cards"]) == n + 1, lambda st: (len(st["cards"]), st["toast"])); check("rude: ends in order", w.quit() == 0)
 
 
@@ -327,7 +350,8 @@ def gpu():
 # ---- graphics cards that cannot show the window, or stop for a while
 
 
-# Stands before the real Vulkan: the first CANNOT_SHOW cards cannot show a window, and while the file STALL is there no card has a frame.
+# Stands before the real Vulkan: the first CANNOT_SHOW cards cannot show a window, while the file STALL is there no card has a frame, and
+# while LOSE is there all are gone.
 CARDS = """
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -341,6 +365,7 @@ static PFN_vkGetInstanceProcAddr real;
 static PFN_vkGetDeviceProcAddr real_of_device;
 static PFN_vkGetPhysicalDeviceSurfaceSupportKHR real_support;
 static PFN_vkAcquireNextImageKHR real_acquire;
+static PFN_vkCreateDevice real_create;
 static VkPhysicalDevice cards[16];
 static int card_n;
 static VkResult support(VkPhysicalDevice p, uint32_t family, VkSurfaceKHR surface, VkBool32* can) {
@@ -352,7 +377,11 @@ static VkResult support(VkPhysicalDevice p, uint32_t family, VkSurfaceKHR surfac
     fprintf(stderr, "card %d %s\\n", i, *can ? "shows" : "cannot show");
     return r;
 }
+static VkResult create(VkPhysicalDevice p, const VkDeviceCreateInfo* info, const VkAllocationCallbacks* by, VkDevice* d) {
+    return access(getenv("LOSE"), F_OK) ? real_create(p, info, by, d) : VK_ERROR_DEVICE_LOST;
+}
 static VkResult acquire(VkDevice d, VkSwapchainKHR chain, uint64_t timeout, VkSemaphore ready, VkFence fence, uint32_t* i) {
+    if (!access(getenv("LOSE"), F_OK)) return VK_ERROR_DEVICE_LOST;
     if (access(getenv("STALL"), F_OK)) return real_acquire(d, chain, timeout, ready, fence, i);
     usleep(timeout / 1000);
     return VK_TIMEOUT;
@@ -367,6 +396,7 @@ PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance it, const char* name) {
     if (!real) real = (PFN_vkGetInstanceProcAddr)dlsym(dlopen(getenv("REAL_VULKAN"), RTLD_NOW | RTLD_LOCAL), "vkGetInstanceProcAddr");
     PFN_vkVoidFunction f = real(it, name);
     if (!strcmp(name, "vkGetDeviceProcAddr")) return real_of_device = (PFN_vkGetDeviceProcAddr)f, (PFN_vkVoidFunction)of_device;
+    if (!strcmp(name, "vkCreateDevice")) return real_create = (PFN_vkCreateDevice)f, (PFN_vkVoidFunction)create;
     if (!strcmp(name, "vkGetPhysicalDeviceSurfaceSupportKHR")) return real_support = (PFN_vkGetPhysicalDeviceSurfaceSupportKHR)f, (PFN_vkVoidFunction)support;
     return f;
 }
@@ -379,21 +409,25 @@ def library(name):
 
 
 def cards():
-    folder = deck(); stall = ROOT / "no-frames"; fake = ROOT / "fake"; fake.mkdir(); (fake / "cards.c").write_text(CARDS); built = run(shutil.which("clang") or "gcc", "-shared", "-fPIC", "-I", HERE / "pkg/mac/native", "-o", fake / "libvulkan.so.1", fake / "cards.c", "-ldl")
+    folder = deck(); stall = ROOT / "no-frames"; lose = ROOT / "no-card"; fake = ROOT / "fake"; fake.mkdir(); (fake / "cards.c").write_text(CARDS); built = run(shutil.which("clang") or "gcc", "-shared", "-fPIC", "-I", HERE / "pkg/mac/native", "-o", fake / "libvulkan.so.1", fake / "cards.c", "-ldl")
     if not check("the Vulkan that fails is built", built.returncode == 0, built.stderr): return
     icd = json.loads(pathlib.Path("/usr/share/vulkan/icd.d/lvp_icd.json").read_text()); driver = library(icd["ICD"]["library_path"]); icds = []
     for i in range(2): icd["ICD"]["library_path"] = str(shutil.copy(driver, fake / f"card{i}.so")); icds.append(fake / f"card{i}.json"); icds[i].write_text(json.dumps(icd))
-    env = dict(LD_LIBRARY_PATH=str(fake), REAL_VULKAN=library("libvulkan.so.1"), STALL=str(stall), VK_DRIVER_FILES=":".join(map(str, icds))); by_cpu = lambda w: w.state()["frame"]["byCpu"]; told = lambda home: (ROOT / home / "log.txt").read_text()
+    env = dict(LD_LIBRARY_PATH=str(fake), REAL_VULKAN=library("libvulkan.so.1"), STALL=str(stall), LOSE=str(lose), VK_DRIVER_FILES=":".join(map(str, icds))); by_cpu = lambda w: w.state()["frame"]["byCpu"]; told = lambda home: (ROOT / home / "log.txt").read_text()
 
     w = Window(folder, home="second", CANNOT_SHOW="1", **env); time.sleep(0.7); good = w.picture("cards-second"); check("the second card draws when the first cannot show the window", not by_cpu(w) and "card 0 cannot show" in told("second") and "card 1 shows" in told("second"), told("second")); check("second: ends in order", w.quit() == 0, told("second")[-500:])
     w = Window(folder, home="neither", CANNOT_SHOW="2", **env); time.sleep(0.7); much = difference(good, w.picture("cards-neither")); check("the CPU draws when no card can", by_cpu(w) and "card 1 cannot show" in told("neither"), told("neither")); check("neither: the same picture", much < 1260000 * 0.004, much); check("neither: ends in order", w.quit() == 0, told("neither")[-500:])
 
-    w = Window(folder, home="stall", CANNOT_SHOW="0", **env); time.sleep(0.7); check("a card draws", not by_cpu(w)); before = w.picture("cards-before"); stall.touch(); from_ = time.time()
-    w.until("the CPU draws when it gives no frames", lambda st: st["frame"]["byCpu"], lambda st: st["frame"], seconds=10); print("       after", round(time.time() - from_, 2), "s"); w.to(700, 200); x("click", 5); time.sleep(0.4); w.state(); check("and the board moves", difference(before, w.picture("cards-stalled")) > 1000)
-    end = time.time() + 7; slowest = 0
+    w = Window(folder, home="stall", CANNOT_SHOW="0", **env); time.sleep(0.7); check("a card draws", not by_cpu(w)); pic = ROOT / "pic.png"; run(MAGICK, "-size", "900x500", "plasma:red-blue", pic); w.to(700, 700); give("image/png", pic.read_bytes()); keys("ctrl+v"); w.until("a picture is on the board", lambda st: len(st["cards"]) == 5, lambda st: len(st["cards"])); keys("Escape", "shift+1"); w.to(700, 200); time.sleep(1.5); w.state(); before = w.picture("cards-before"); stall.touch(); x("click", 5, "click", 4); time.sleep(5)
+    # Not asked for its state, which has it draw once more
+    much = difference(before, w.picture("cards-stalled")); check("when it gives no frames the CPU draws all of the board by itself", much < 1260000 * 0.004, much); check("and says so", by_cpu(w))
+    end = time.time() + 5; slowest = 0
     while time.time() < end: from_ = time.time(); w.state(); slowest = max(slowest, time.time() - from_); time.sleep(0.1)
-    check("still without frames it is tried again, and the CPU goes on", by_cpu(w)); print("       the slowest answer took", round(slowest, 2), "s"); x("click", 4); stall.unlink(); from_ = time.time()
-    w.until("the card draws again once it can", lambda st: not st["frame"]["byCpu"], lambda st: st["frame"], seconds=14); print("       after", round(time.time() - from_, 2), "s"); time.sleep(0.5); w.state(); much = difference(before, w.picture("cards-after")); check("stall: the same picture", much < 1260000 * 0.004, much); check("stall: ends in order", w.quit() == 0, told("stall")[-500:])
+    check("still without frames it is tried again, and the CPU goes on", by_cpu(w) and told("stall").count("shows") == 2, told("stall")); print("       the slowest answer took", round(slowest, 2), "s"); stall.unlink(); from_ = time.time()
+    w.until("the card draws again once it can", lambda st: not st["frame"]["byCpu"], lambda st: st["frame"], seconds=14); print("       after", round(time.time() - from_, 2), "s"); time.sleep(0.5); w.state(); much = difference(before, w.picture("cards-after")); check("stall: the same picture", much < 1260000 * 0.004, much)
+    for _ in range(90): w.state()
+    lose.touch(); w.until("the CPU draws when the cards are gone", lambda st: st["frame"]["byCpu"], lambda st: st["frame"]); lose.unlink(); from_ = time.time()
+    w.until("one that comes back draws again", lambda st: not st["frame"]["byCpu"], lambda st: st["frame"], seconds=15); print("       after", round(time.time() - from_, 2), "s"); time.sleep(0.5); w.state(); much = difference(before, w.picture("cards-back")); check("gone: the same picture", much < 1260000 * 0.004, much); check("stall: ends in order", w.quit() == 0, told("stall")[-500:])
 
 
 def inside():

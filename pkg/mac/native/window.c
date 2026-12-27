@@ -132,8 +132,6 @@ enum { ATOMS(ATOM_NUMBER) ATOM_COUNT };
 #define MOST_TRIES 6
 // Frames in a row that it takes until the tries count from the start
 #define TAKES_AGAIN 60
-// Frames in a row that it takes until the tries count from the start
-#define TAKES_AGAIN 60
 #define MOST_LOSSES 3
 
 typedef struct { Said said; char* text; } Queued;
@@ -168,7 +166,8 @@ static struct {
     bool by_card;
     uint64_t plain; // the frame, when the CPU draws
     uint32_t plain_w, plain_h;
-    uint32_t refused, taken, tries, losses; // frames in a row not taken and taken; tries of this card since it last worked; how often it went away
+    uint32_t refused, taken; // frames in a row
+    uint32_t tries, losses; // tries of this card since it last worked; how often it went away
     uint64_t try_at; // 0 when no card is to be tried again
     // Cards that broke, kept for whoever still has their numbers.
     Drawer broken[MOST_CARDS * MOST_LOSSES];
@@ -219,8 +218,9 @@ static struct {
     // Who did not answer when asked what is copied, and when
     Window silent;
     uint64_t silent_at;
-    // Who gave nothing when asked last, and until when it may be asked for other kinds
+    // Who was asked last, for what at first, and until when it has time for that and other kinds
     Window giver;
+    Atom asked_first;
     uint64_t gave_at, give_until;
     uint32_t cut_off;
     Sending* sending;
@@ -896,12 +896,15 @@ void nkw_set_cursor(uint32_t icon) {
 
 // ---- What other programs copied
 
-typedef struct { int type; Window window; Atom a, b; } Expected;
+typedef struct { int type; Window window; Atom a, b, into; } Expected;
 static Bool is_expected(Display* d, XEvent* e, XPointer data) {
     (void)d;
     Expected* w = (void*)data;
     if (e->type != w->type) return False;
-    if (w->type == SelectionNotify) return e->xselection.requestor == w->window && e->xselection.selection == w->a && (!w->b || e->xselection.target == w->b);
+    // Another property: the late answer of who was given up
+    if (w->type == SelectionNotify)
+        return e->xselection.requestor == w->window && e->xselection.selection == w->a && e->xselection.target == w->b &&
+               (e->xselection.property == None || e->xselection.property == w->into);
     return e->xproperty.window == w->window && e->xproperty.atom == w->a && e->xproperty.state == PropertyNewValue;
 }
 static bool wait_for(Expected w, uint64_t until, XEvent* e) {
@@ -943,7 +946,7 @@ static uint8_t* received(Atom name, size_t most, uint64_t until, size_t* len, bo
     if (data) x.XFree(data);
     size_t room = 0;
     XEvent e;
-    while (nkw_now() < until && wait_for((Expected){PropertyNotify, s.win, name, None}, until, &e)) {
+    while (nkw_now() < until && wait_for((Expected){PropertyNotify, s.win, name, None, None}, until, &e)) {
         data = property(s.win, name, true, &type, &n);
         // The event told of a piece that was taken already
         if (type == None) continue;
@@ -989,19 +992,19 @@ static uint8_t* fetch(Atom kind, size_t most, size_t* len, bool* large) {
     // One paste asks for several kinds: who did not answer the first is not waited for again
     uint64_t now = nkw_now();
     if (owner == None || (owner == s.silent && now - s.silent_at < 2 * PATIENCE)) return NULL;
-    // and the kinds that come one after another have one time together
-    if (owner != s.giver || now - s.gave_at > SECOND / 5) s.give_until = now + WHOLE;
+    // and all kinds have one time together, until the first is asked for again
+    if (owner != s.giver || kind == s.asked_first || now - s.gave_at > SECOND / 5) s.give_until = now + WHOLE, s.asked_first = kind;
     uint32_t cut_off = s.cut_off;
     uint8_t* got = NULL;
     Atom into = landing("NAPKIN_IN");
     XEvent e;
     x.XDeleteProperty(s.d, s.win, into);
     x.XConvertSelection(s.d, s.clipboard, kind, into, s.win, s.time);
-    if (!wait_for((Expected){SelectionNotify, s.win, s.clipboard, kind}, s.give_until, &e)) s.cut_off++;
+    if (!wait_for((Expected){SelectionNotify, s.win, s.clipboard, kind, into}, s.give_until, &e)) s.cut_off++;
     else if (e.xselection.property != None) got = received(into, most, s.give_until, len, large);
     now = nkw_now();
     if (s.cut_off != cut_off && !*large) s.silent = owner, s.silent_at = now;
-    s.giver = got ? None : owner, s.gave_at = now;
+    s.giver = owner, s.gave_at = now;
     return got;
 }
 
@@ -1213,6 +1216,8 @@ static void hand_over(void) {
 // ---- What is dragged here (XDND 5)
 
 static void end_drag(void) {
+    // Its list may still come, and is not that of the next
+    if (s.drag_asked && !s.drag_there) s.cut_off++;
     free(s.drag_paths);
     s.drag_paths = NULL, s.drag = None, s.drag_bytes = 0, s.drag_count = 0;
     s.drag_files = s.drag_asked = s.drag_there = s.drag_dropped = false;
@@ -1266,6 +1271,7 @@ static void on_drag(XClientMessageEvent* e) {
 static void on_dragged_list(XSelectionEvent* e) {
     size_t n = 0;
     bool large = false;
+    if (e->property != None && e->property != s.drag_into) return;
     uint8_t* list = e->property == None ? NULL : received(s.drag_into, MOST_TEXT, nkw_now() + WHOLE, &n, &large);
     if (s.drag != None && s.drag_asked && !s.drag_there) {
         if (list) s.drag_paths = nkw_paths((char*)list, n, &s.drag_bytes, &s.drag_count);
@@ -1494,6 +1500,7 @@ static void end_card(void) {
     s.broken[s.broken_n++] = s.card;
     s.card = (Drawer){0};
 }
+static void try_later(void) { if (s.tries < MOST_TRIES) s.try_at = nkw_now() + (NEXT_TRY << s.tries++); }
 // By the graphics card there is, or the first that can show something in this window; by the CPU without one.
 static void start_card(void) {
     s.by_card = false, s.try_at = 0, s.refused = 0;
@@ -1510,6 +1517,8 @@ static void start_card(void) {
         s.losses = s.tries = 0;
         end_card();
     }
+    // One that went away may take a while to come back
+    if (s.losses) try_later();
     if (!s.cpu.device) s.cpu.device = nkv_new_plain_device(), s.cpu.queue = nkv_new_queue(s.cpu.device);
 }
 // The card went away: it may come back, but not for ever.
@@ -1529,7 +1538,7 @@ static void rest_card(void) {
     }
     nkv_detach();
     s.by_card = false, s.refused = 0;
-    s.try_at = nkw_now() + (NEXT_TRY << s.tries++);
+    try_later();
     if (!s.cpu.device) s.cpu.device = nkv_new_plain_device(), s.cpu.queue = nkv_new_queue(s.cpu.device);
 }
 
