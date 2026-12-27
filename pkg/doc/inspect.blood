@@ -147,7 +147,7 @@ priv fn find_element_node_id(d: ArtboardDoc, selector: str) -> Option<u32> {
     if s == "" { return .None }
     if !d.source_map_dirty && d.source_map.find_by_selector(s) is .Some(target) {
         for b in collect_boxes(d) {
-            if match_source(d, b) is .Some(el) { if same_source(el, target) { return .Some(b.node_id) } }
+            if matches_source(d, b, target) { return .Some(b.node_id) }
         }
     }
     let .Some(found) = css.query(d.tree, s) else { return .None }
@@ -162,7 +162,7 @@ pub fn find_element_by_selector(d: ArtboardDoc, selector: str) -> Option<model.E
     let boxes = collect_boxes(d)
     if d.source_map.find_by_selector(s) is .Some(target) {
         for b in boxes {
-            if match_source(d, b) is .Some(el) { if same_source(el, target) { return .Some(build_hit(d, b)) } }
+            if matches_source(d, b, target) { return .Some(build_hit(d, b)) }
         }
     }
     let .Some(found) = css.query(d.tree, s) else { return .None }
@@ -434,7 +434,13 @@ priv fn sorted_set(xs: Vec<str>) -> Vec<str> {
     out
 }
 
-priv fn same_source(a: src.SourceElement, b: src.SourceElement) -> bool { a.index == b.index && a.byte_span == b.byte_span }
+/// Reject boxes that could not pass match_source's final check before scoring the entire source map.
+priv fn matches_source(d: ArtboardDoc, b: LayoutBox, target: src.SourceElement) -> bool {
+    if !target.tag.eq_ignore_ascii_case(b.tag) { return false }
+    if !plausible_match(target, b.tag, d.id_attr(b.node_id), d.classes(b.node_id), d.direct_text(b.node_id)) { return false }
+    let .Some(el) = match_source(d, b) else { return false }
+    el.index == target.index && el.byte_span == target.byte_span
+}
 
 fn ArtboardDoc.id_attr(d: ArtboardDoc, node: u32) -> Option<str> {
     let id = (d.attr(node, "id") ?? "").trim()
