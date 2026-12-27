@@ -111,7 +111,7 @@ scripts/install-linux.sh        # builds it, and puts it into ~/.local/bin and i
 scripts/install-linux.sh -r     # takes it away again; your boards stay
 ```
 
-The window opens on X11, and on Wayland through XWayland. It draws with Vulkan 1.3, or on the processor where there is none. `Cmd` in these pages is `Ctrl` on Linux, and `Option` is `Alt`. To update, pull and run the script again.
+The window opens on X11, and on Wayland through XWayland. It draws with Vulkan 1.3, or on the processor where there is none. `Cmd` in these pages is `Ctrl` on Linux, and `Option` is `Alt`. To update, pull and run the script again. It does not replace or remove another program called `napkin`.
 
 ### In a terminal
 
