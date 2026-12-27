@@ -379,7 +379,10 @@ fn Screens.on_event(mut s: Screens, event: mac.Event, qa: Qa) -> bool needs { Ap
         .PinchGesture { y, .. } => if !s.strip.has(y) { s.pass_on(event) }
         .KeyboardInput(key) => {
             let name = shortcut_key(key.logical_key, key.physical_key)
-            if key.state != .Pressed || !s.on_shortcut(name, s.modifiers(), key.repeat) { s.pass_on(event) }
+            let held = s.modifiers()
+            // On a Mac this one is in the menu
+            if std.os.target() is .Linux && name == "q" && key.state == .Pressed && held.meta && !held.shift && !held.alt && !held.control { return true }
+            if key.state != .Pressed || !s.on_shortcut(name, held, key.repeat) { s.pass_on(event) }
         }
         .Focused(false) => {
             s.strip.let_go()
@@ -502,7 +505,9 @@ fn Screens.modifiers(s: Screens) -> mac.ModifiersState { if s.showing == .Board 
 /// The shortcuts that mean the same wherever the person is in the window. Returns whether `key` was
 /// one.
 fn Screens.on_shortcut(mut s: Screens, key: str, held: mac.ModifiersState, again: bool) -> bool needs { AppServices } {
-    if key == "Tab" && held.control && !held.meta && !held.alt {
+    // On Linux the Ctrl key is `meta`, as in every other shortcut
+    let control = held.control && !held.meta || std.os.target() is .Linux && held.meta && !held.control
+    if key == "Tab" && control && !held.alt {
         s.step_tab(!held.shift)
         return true
     }

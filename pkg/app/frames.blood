@@ -13,6 +13,9 @@ pub struct Frames {
     own: Vec<gpu.Gpu> = []
     /// `NAPKIN_GPU=refuse` has `gpu` fail with every frame, to see what the window does then.
     refuses: bool = false
+    /// What it draws with, and whether that is asked for at all.
+    device: u64 = 0
+    by_card: bool = true
     failures: u64 = 0
     /// Why the CPU began to draw, until somebody has said it in the terminal: not everybody who draws can.
     pub notice: Option<str> = .None
@@ -40,13 +43,25 @@ pub fn Frames.new() -> Frames needs { Drawing, std.sys.Env } fails { AppError } 
 /// `gpu` on this device, or the CPU when it cannot be used there. `way` is what `NAPKIN_GPU` says: `cpu` for the CPU at
 /// once, `refuse` for a `gpu` that fails.
 fn Frames.on(device: u64, queue: u64, way: str) -> Frames needs { gpu.Metal } {
-    let f = Frames { refuses: way == "refuse" }
+    let f = Frames { refuses: way == "refuse", device, by_card: way != "cpu" }
     if way == "cpu" { f.notice = .Some("NAPKIN_GPU asks for it") } else if !f.start(device, queue) { f.notice = .Some("the graphics card cannot be used") }
     f
 }
 priv fn Frames.start(mut f: Frames, device: u64, queue: u64) -> bool needs { gpu.Metal } {
     if move (try gpu.Gpu.new(device, queue)) is .Ok(g) { f.own.push(move g) }
     !f.own.is_empty()
+}
+
+/// Goes on with the device the window has now, when it is another one: the graphics card went away or came back, or another
+/// draws. What was uploaded is lost with the old one.
+fn Frames.move_to(mut f: Frames, device: u64, queue: u64) needs { gpu.Metal } {
+    if device == f.device { return }
+    f.device = device
+    if !f.by_card { return }
+    if (try f.own.pop()) is .Ok(old) { old.free() }
+    f.losses += 1
+    f.failures = 0
+    if !f.start(device, queue) { f.notice = .Some("the graphics card went away or takes no frames") }
 }
 
 pub fn Frames.free(move f: Frames) needs { gpu.Metal, sk.Lib } {
@@ -62,7 +77,7 @@ pub fn Frames.upload(mut f: Frames, p: render.Painted, mipmapped: bool) -> Optio
     match p {
         .Raster(i) => .Some(render.Blit.of(i))
         .Texture(m) => {
-            if f.own.is_empty() {
+            if f.own.is_empty() || mac.metal.is_lost(m.raw()) {
                 m.free()
                 return .None
             }
@@ -77,9 +92,12 @@ pub fn Frames.keep_only(mut f: Frames, names: Vec<u32>) needs { gpu.Metal } { if
 
 /// The next frame, or `None` when the layer has none to give right now: ask for a redraw. Each one
 /// is shown by `finish`.
-pub fn Frames.begin(mut f: Frames) -> Option<Frame> needs { mac.Sys, mac.Waker } {
+pub fn Frames.begin(mut f: Frames) -> Option<Frame> needs { Drawing } {
     let asked = mac.now_ns()
     let .Some(drawable) = mac.next_drawable() else { return .None }
+    // This frame names what is lost with the old device
+    if mac.metal_device() != f.device { mac.request_redraw() }
+    f.move_to(mac.metal_device(), mac.metal_queue())
     f.began_ns = mac.now_ns()
     f.waited_ns = f.began_ns - asked
     let scale = mac.scale_factor().to_f32()
@@ -117,6 +135,8 @@ fn Frames.paint(mut f: Frames, device: u64, queue: u64, target: u64, w: i32, h: 
     if !f.own.is_empty() && (f.own[0].is_broken() || f.failures >= MOST_FAILURES) {
         f.losses += 1
         if (try f.own.pop()) is .Ok(old) { old.free() }
+        // The window has another device with the next frame, for `move_to`
+        if mac.metal.is_lost(device) { return false }
         if f.failures >= MOST_FAILURES || !f.start(device, queue) { f.notice = .Some("the graphics card failed, frames in a row: ${f.failures}") }
     }
     false

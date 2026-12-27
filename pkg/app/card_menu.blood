@@ -91,7 +91,7 @@ fn BoardView.on_card_menu(mut v: BoardView, mut ui: render.Ui, id: str) needs { 
     if path.is_empty() { return }
     if id == render.CARD_MENU_COPY_PATH { return v.put_on_clipboard(path, "Copied ${v.short_path(path)}") }
     if id == render.CARD_MENU_REVEAL {
-        try { launch(reveal_command(path))? } catch { why => v.show_toast("Could not show ${v.short_path(path)}: ${io_text(why)}") }
+        try { launch(reveal_command(path, false))? } catch { why => v.show_toast("Could not show ${v.short_path(path)}: ${io_text(why)}") }
     }
 }
 

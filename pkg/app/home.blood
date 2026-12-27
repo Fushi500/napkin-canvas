@@ -335,7 +335,7 @@ fn Home.on_menu(mut h: Home, id: str, index: u64) needs { AppServices } {
     let record = h.shelf.entries[at].record.clone()
     if id == render.HOME_MENU_WINDOW { h.open_card(index, true) }
     if id == render.HOME_MENU_REVEAL {
-        try { launch(reveal_command(record.folder))? } catch { why => h.show_toast("Could not show the folder: ${io_text(why)}") }
+        try { launch(reveal_command(record.folder, true))? } catch { why => h.show_toast("Could not show the folder: ${io_text(why)}") }
     }
     if id == render.HOME_MENU_COPY { h.put_on_clipboard(record.folder, "Copied ${record.folder}") }
     if id == render.HOME_MENU_REMOVE {
@@ -412,6 +412,8 @@ fn Home.create_board(mut h: Home) needs { AppServices } {
     h.dialog = .Some(dialog)
 }
 
+priv const NO_PANEL: str = "The desktop has no folder dialog: install xdg-desktop-portal and its backend, or drop the folder here"
+
 /// Opens the system's folder panel on this window; the answer is a `DialogClosed`.
 fn Home.pick_folder(mut h: Home, picking: Picking) needs { AppServices } {
     if h.picking.is_some() { return }
@@ -419,7 +421,7 @@ fn Home.pick_folder(mut h: Home, picking: Picking) needs { AppServices } {
     let start = model.home_dir() ?? ""
     if picking == .PlaceForNew && h.dialog is .Some(d) && is_dir(d.place) { start = d.place.clone() }
     let title = if picking == .BoardToOpen { "Open a folder of artboards" } else { "Where to keep the new board" }
-    if mac.pick_folder(title, start) is .Some(token) { h.picking = .Some((token, picking)) }
+    if mac.pick_folder(title, start) is .Some(token) { h.picking = .Some((token, picking)) } else if std.os.target() is .Linux { h.show_toast(NO_PANEL) }
 }
 
 fn Home.on_picked(mut h: Home, token: u64, path: Option<str>) needs { AppServices } {
@@ -427,6 +429,7 @@ fn Home.on_picked(mut h: Home, token: u64, path: Option<str>) needs { AppService
     if asked != token { return }
     h.picking = .None
     let .Some(folder) = path else { return }
+    if folder.is_empty() { return h.show_toast(NO_PANEL) }
     if picking == .BoardToOpen { return h.open_folder(folder) }
     if h.dialog.take() is .Some(dialog) {
         dialog.place = folder.clone()

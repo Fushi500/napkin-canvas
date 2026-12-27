@@ -329,7 +329,7 @@ fn Screens.on_strip_ask(mut s: Screens, ask: StripAsk) needs { AppServices } {
             s.keep_tabs()
         }
         .Pick => s.show_boards(true)
-        .Reveal(i) => try { launch(reveal_command(s.tabs[i].record.folder))? } catch { why => s.tell("Could not show the folder: ${io_text(why)}") }
+        .Reveal(i) => try { launch(reveal_command(s.tabs[i].record.folder, true))? } catch { why => s.tell("Could not show the folder: ${io_text(why)}") }
         .CopyPath(i) => s.put_on_clipboard(s.tabs[i].record.folder.clone())
         .CopyAddress(i) => {
             let url = if s.server.len_linear() > 0 { std.sync.Shared.with(s.server[0], { b => b.url() }) } else { return }

@@ -163,9 +163,9 @@ priv struct CardMenuRow {
     split: bool = false
 }
 
-/// `⇧⌘C`, or spelled out when the UI font has no glyphs for the keys.
+/// The same with Shift: `⇧⌘C`, `Cmd+Shift+C` or `Ctrl+Shift+C`.
 priv fn shift_command_key(ui: Ui, key: view str) -> str needs { sk.Lib } {
-    if typeface_covers(ui, ui_typeface(ui, false), "⇧⌘") { "⇧⌘$key" } else { "Cmd+Shift+$key" }
+    if std.os.target() is .Linux { "Ctrl+Shift+$key" } else if typeface_covers(ui, ui_typeface(ui, false), "⇧⌘") { "⇧⌘$key" } else { "Cmd+Shift+$key" }
 }
 
 /// Only what can be done with these cards.

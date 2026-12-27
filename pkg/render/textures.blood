@@ -623,6 +623,10 @@ pub fn RasterPool.work(p: RasterPool, notify: || -> ()) needs { mac.Metal, sk.Li
     defer if queue != 0 { mac.metal.free(queue) }
     loop {
         let job = p.jobs.recv() catch { _ => return }
+        if queue != 0 && mac.metal.is_lost(queue) {
+            mac.metal.free(queue)
+            queue = 0
+        }
         if job.device != 0 && queue == 0 { queue = mac.metal.new_queue(job.device) }
         let taken_ns = std.perf.now_ns()
         let (image, painted_ns) = paint_region(job.picture, job.source, job.size, job.device, queue, job.kind is .Texture(_))

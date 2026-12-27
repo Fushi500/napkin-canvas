@@ -1,4 +1,4 @@
-/// Programs that the app starts beside itself: the Finder, windows of their own for boards, and the app
+/// Programs that the app starts beside itself: the Finder or the file manager, windows of their own for boards, and the app
 /// again after an update.
 namespace app
 
@@ -25,11 +25,16 @@ priv fn open_command(exe: str, board: model.BoardRecord, theme: render.ThemeMode
     cmd
 }
 
-/// The command that shows `folder` in the Finder.
-priv fn reveal_command(folder: str) -> std.sys.Command {
+/// The command that shows `path`, a file or a folder, in the Finder. On Linux it opens the folder, or the one a file is in.
+priv fn reveal_command(path: str, is_folder: bool) -> std.sys.Command {
+    if std.os.target() is .Linux {
+        let cmd = std.sys.command("xdg-open")
+        std.sys.arg(mut cmd, if is_folder { path.clone() } else { std.path.parent(path) ?? path.clone() })
+        return cmd
+    }
     let cmd = std.sys.command("open")
     std.sys.arg(mut cmd, "-R")
-    std.sys.arg(mut cmd, folder)
+    std.sys.arg(mut cmd, path)
     cmd
 }
 
