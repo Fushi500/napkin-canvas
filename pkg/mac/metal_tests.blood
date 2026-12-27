@@ -114,6 +114,16 @@ test "Metal draws quads, copies pixels and refuses what does not fit" {
     }
 }
 
+/// The tests that draw end early without a graphics card. `NEEDS_GPU` is for a machine where that would hide something.
+test "there is a graphics card where one is needed" {
+    provide { mac.Metal, std.sys.Host } {
+        if std.sys.Env.var("NEEDS_GPU") is .None { return }
+        let device = new_device()
+        assert device != 0
+        free(device)
+    }
+}
+
 test "Vulkan clears, copies and keeps pixels, and refuses what does not fit" {
     provide { mac.Metal } {
         if !(std.os.target() is .Linux) { return }
