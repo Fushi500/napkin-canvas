@@ -43,11 +43,15 @@ pub fn success_response(id: std.json.Value, result: std.json.Value) -> std.json.
 /// A `canvas-server` response as an MCP `CallToolResult`. Every `pngBase64` string anywhere in
 /// the value leaves the JSON text block and follows it as an MCP image content item.
 pub fn format_tool_result(value: std.json.Value) -> std.json.Value {
+    format_sorted_result(sorted(value))
+}
+
+priv fn format_sorted_result(value: std.json.Value) -> std.json.Value {
     let images: Vec<std.json.Value> = []
-    let rest = extract_images(sorted(value), mut images)
+    let rest = extract_images(value, mut images)
     let content: Vec<std.json.Value> = [text_item(encode(rest))]
-    for image in images { content.push(image.clone()) }
-    vobj([("content", varr(move content)), ("isError", vbool(false))])
+    for image in move images { content.push(move image) }
+    ordered_object([("content", varr(move content)), ("isError", vbool(false))])
 }
 
 /// An MCP tool execution error the model can read and correct.
@@ -94,7 +98,7 @@ priv fn push_image(raw: str, mut images: Vec<std.json.Value>) {
         data = raw[comma + 1..].clone()
     }
     if !data.is_empty() {
-        images.push(vobj([("type", vstr("image")), ("data", vstr(data)), ("mimeType", vstr(mime))]))
+        images.push(ordered_object([("data", .Str(move data)), ("mimeType", vstr(mime)), ("type", vstr("image"))]))
     }
 }
 
@@ -345,7 +349,8 @@ priv fn run_call(client: CanvasClient, call: Call, stop: web.Stop) -> Outcome ne
         let value = perform(client, call.board, call.op, call.project, call.agent, call.arguments, stop, mut board)?
         let moved: Option<str> = .None
         if call.op == "board.use" && value.get_view("board") is .Some(there) { moved = .Some(member_str(there, "project") ?? "") }
-        Outcome { result: format_tool_result(value), board, moved }
+        // The client has already sorted the response in parse_json.
+        Outcome { result: format_sorted_result(value), board, moved }
     } catch {
         e => Outcome { result: tool_error(e.message()), board }
     }

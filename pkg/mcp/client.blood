@@ -251,8 +251,8 @@ priv fn decode_reply(reply: Reply) -> std.json.Value fails { McpError } {
         true
     }
     if blank { return vobj([("ok", vbool(true))]) }
-    match parse_json(reply.body.view_of()) {
-        .Ok(value) => value.clone()
+    match move parse_json(reply.body.view_of()) {
+        .Ok(value) => move value
         .Err(_) => .Str(std.text.from_utf8_lossy(reply.body.view_of()))
     }
 }
