@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Graphics cards that are looked at
+enum { MOST_CARDS = 16 };
 // Pixels of a texture, as in `gpu.blood`
 enum { PX_COVERAGE, PX_COLOR, PX_SUMS };
 enum { DRAW_OVER, DRAW_ADD, DRAW_MAX, DRAW_REPLACE };
@@ -18,11 +20,12 @@ uint64_t nkw_now(void);
 // Devices without Vulkan hold their textures in memory: enough for frames that the CPU drew.
 uint64_t nkv_new_plain_device(void);
 bool nkv_attach(uint64_t device, void* display, unsigned long window);
+// Has `nkv_new_device` take another graphics card from now on.
+void nkv_pass_over(uint64_t device);
 // Lets go of the window. Waits for the frames under way.
 void nkv_detach(void);
 bool nkv_is_lost(uint64_t object);
 void nkv_lose(uint64_t device);
-bool nkv_is_plain(uint64_t device);
 // The texture of the next frame, 0 when there is none right now.
 uint64_t nkv_next(uint64_t device, uint32_t w, uint32_t h, uint32_t* got_w, uint32_t* got_h);
 bool nkv_show(void);

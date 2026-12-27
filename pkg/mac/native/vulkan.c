@@ -142,6 +142,8 @@ struct Device {
 
 static pthread_mutex_t shared_lock = PTHREAD_MUTEX_INITIALIZER;
 static Device* shared;
+static VkPhysicalDevice passed[MOST_CARDS];
+static uint32_t passed_n;
 static struct {
     bool tried, windows;
     VkInstance it;
@@ -567,6 +569,19 @@ static bool set_up(Device* d) {
     return fine(d, d->vkCreatePipelineLayout(d->d, &layout, NULL, &d->layout));
 }
 
+static bool is_passed_over(VkPhysicalDevice p) {
+    for (uint32_t i = 0; i < passed_n; i++) if (passed[i] == p) return true;
+    return false;
+}
+// The card is not taken again, and what is on it counts as lost.
+void nkv_pass_over(uint64_t device) {
+    Device* d = as(device, K_DEVICE);
+    if (!d || d->plain) return;
+    pthread_mutex_lock(&shared_lock);
+    if (!is_passed_over(d->phys) && passed_n < MOST_CARDS) passed[passed_n++] = d->phys;
+    atomic_store(&d->lost, true);
+    pthread_mutex_unlock(&shared_lock);
+}
 // All that ask share one device while it works, as Metal has it. The first in the driver's order that can draw: that order
 // follows what the person set up. One that only plays a graphics card comes last.
 uint64_t nkv_new_device(void) {
@@ -577,15 +592,15 @@ uint64_t nkv_new_device(void) {
         atomic_fetch_add(&d->o.refs, 1);
         atomic_fetch_add(&d->handles, 1);
     } else if (open_library()) {
-        VkPhysicalDevice all[16];
-        uint32_t n = 16, family;
+        VkPhysicalDevice all[MOST_CARDS];
+        uint32_t n = MOST_CARDS, family;
         bool shows;
         if (vk.vkEnumeratePhysicalDevices(vk.it, &n, all) < 0) n = 0;
         for (int played = 0; played < 2 && !d; played++)
             for (uint32_t i = 0; i < n && !d; i++) {
                 VkPhysicalDeviceProperties props;
                 vk.vkGetPhysicalDeviceProperties(all[i], &props);
-                if ((props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) != played || !usable(all[i], &family, &shows)) continue;
+                if ((props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) != played || is_passed_over(all[i]) || !usable(all[i], &family, &shows)) continue;
                 d = new_object(sizeof *d, K_DEVICE, NULL);
                 if (!d) break;
                 pthread_mutex_init(&d->lock, NULL);
@@ -626,10 +641,6 @@ bool nkv_is_lost(uint64_t object) {
 void nkv_lose(uint64_t device) {
     Device* d = as(device, K_DEVICE);
     if (d) atomic_store(&d->lost, true);
-}
-bool nkv_is_plain(uint64_t device) {
-    Device* d = as(device, K_DEVICE);
-    return d && d->plain;
 }
 uint64_t nkv_new_queue(uint64_t device) {
     Device* d = as(device, K_DEVICE);

@@ -83,7 +83,7 @@ typedef struct {
     X(_NET_WM_STATE_FULLSCREEN) X(_NET_WM_STATE_HIDDEN) X(_NET_WM_STATE_BELOW) X(_NET_WM_STATE_SKIP_TASKBAR) X(_NET_WM_WINDOW_OPACITY) \
     X(_NET_WM_USER_TIME) X(_NET_ACTIVE_WINDOW) X(_GTK_THEME_VARIANT) X(UTF8_STRING) X(CLIPBOARD) X(CLIPBOARD_MANAGER) X(SAVE_TARGETS) X(TARGETS) \
     X(TIMESTAMP) X(MULTIPLE) X(ATOM_PAIR) X(INCR) X(TEXT) X(XdndAware) X(XdndEnter) X(XdndPosition) X(XdndStatus) X(XdndLeave) X(XdndDrop) \
-    X(XdndFinished) X(XdndSelection) X(XdndTypeList) X(XdndActionCopy) X(NAPKIN_IN) X(NAPKIN_DROPPED)
+    X(XdndFinished) X(XdndSelection) X(XdndTypeList) X(XdndActionCopy)
 
 #define FIELD(name) __typeof__(&name) name;
 static struct {
@@ -119,22 +119,39 @@ enum { ATOMS(ATOM_NUMBER) ATOM_COUNT };
 #define SECOND 1000000000u
 // How long another program may take to hand over the next piece of what it copied
 #define PATIENCE (2 * (uint64_t)SECOND)
+// and all of it, while the window waits
+#define WHOLE (5 * (uint64_t)SECOND)
 #define MOST_TEXT ((size_t)64 << 20)
 #define PIECE ((size_t)256 << 10)
+#define MOST_SENDING 16
+// Frames in a row that a graphics card does not take before the CPU draws, at first and when it is tried again
+#define STALLED 30
+#define STILL_STALLED 5
+// It is tried again after this long, then twice as long, and so on
+#define NEXT_TRY (5 * (uint64_t)SECOND)
+#define MOST_TRIES 6
+// Frames in a row that it takes until the tries count from the start
+#define TAKES_AGAIN 60
+// Frames in a row that it takes until the tries count from the start
+#define TAKES_AGAIN 60
+#define MOST_LOSSES 3
 
 typedef struct { Said said; char* text; } Queued;
 typedef struct { int number; bool upright, known; double step, last; } Axis;
 typedef struct { int id, n; bool fingers; Axis axes[4]; } Pointing;
 typedef struct { int x, y, w, h; double rate; } Screen_;
-typedef struct { Atom kind; uint8_t* bytes; size_t len; } Copied;
+// Held by the kinds it is offered as and by whoever is still being sent it
+typedef struct { uint32_t refs; size_t len; uint8_t bytes[]; } Block;
+typedef struct { Atom kind; Block* block; } Copied;
 typedef struct Sending {
     struct Sending* next;
     Window to;
     Atom property, kind;
-    uint8_t* bytes;
-    size_t len, at;
+    Block* block;
+    size_t at;
     uint64_t since;
 } Sending;
+typedef struct { uint64_t device, queue; } Drawer;
 
 static struct {
     Display* d;
@@ -147,10 +164,14 @@ static struct {
     Time time;
     struct sigaction before[3];
 
-    uint64_t device, queue, plain; // `plain`: the frame, when there is no Vulkan
-    uint32_t plain_w, plain_h, refused, renewed;
-    // Queues and devices that broke, kept for whoever still has their numbers: there are at most three of each
-    uint64_t broken[8];
+    Drawer card, cpu;
+    bool by_card;
+    uint64_t plain; // the frame, when the CPU draws
+    uint32_t plain_w, plain_h;
+    uint32_t refused, taken, tries, losses; // frames in a row not taken and taken; tries of this card since it last worked; how often it went away
+    uint64_t try_at; // 0 when no card is to be tried again
+    // Cards that broke, kept for whoever still has their numbers.
+    Drawer broken[MOST_CARDS * MOST_LOSSES];
     uint32_t broken_n;
 
     Queued* said;
@@ -198,9 +219,14 @@ static struct {
     // Who did not answer when asked what is copied, and when
     Window silent;
     uint64_t silent_at;
+    // Who gave nothing when asked last, and until when it may be asked for other kinds
+    Window giver;
+    uint64_t gave_at, give_until;
+    uint32_t cut_off;
     Sending* sending;
 
     Window drag;
+    Atom drag_into;
     bool drag_files, drag_asked, drag_there, drag_dropped;
     double drag_x, drag_y;
     char* drag_paths;
@@ -878,8 +904,9 @@ static Bool is_expected(Display* d, XEvent* e, XPointer data) {
     if (w->type == SelectionNotify) return e->xselection.requestor == w->window && e->xselection.selection == w->a && (!w->b || e->xselection.target == w->b);
     return e->xproperty.window == w->window && e->xproperty.atom == w->a && e->xproperty.state == PropertyNewValue;
 }
-static bool wait_for(Expected w, XEvent* e) {
-    uint64_t until = nkw_now() + PATIENCE;
+static bool wait_for(Expected w, uint64_t until, XEvent* e) {
+    uint64_t patience = nkw_now() + PATIENCE;
+    if (patience < until) until = patience;
     while (!s.dead) {
         if (x.XCheckIfEvent(s.d, e, is_expected, (XPointer)&w)) return true;
         uint64_t now = nkw_now();
@@ -889,9 +916,16 @@ static bool wait_for(Expected w, XEvent* e) {
     }
     return false;
 }
-// What was put into a property of the window, whole or in pieces. The caller frees it. NULL when there is nothing or more
-// than `most`, which sets `large`.
-static uint8_t* received(Atom name, size_t most, size_t* len, bool* large) {
+static Atom atom(const char* name) { return x.XInternAtom(s.d, name, False); }
+// The property to ask for something in. Who was cut off may still write to the one it had, so the next is another.
+static Atom landing(const char* kind) {
+    char name[32];
+    snprintf(name, sizeof name, "%s_%u", kind, s.cut_off % 16);
+    return atom(name);
+}
+// What was put into a property of the window, whole or in pieces. The caller frees it. NULL when there is nothing, not all
+// of it by `until`, or more than `most`, which sets `large`.
+static uint8_t* received(Atom name, size_t most, uint64_t until, size_t* len, bool* large) {
     Atom type;
     size_t n;
     *len = 0;
@@ -909,7 +943,7 @@ static uint8_t* received(Atom name, size_t most, size_t* len, bool* large) {
     if (data) x.XFree(data);
     size_t room = 0;
     XEvent e;
-    while (wait_for((Expected){PropertyNotify, s.win, name, None}, &e)) {
+    while (nkw_now() < until && wait_for((Expected){PropertyNotify, s.win, name, None}, until, &e)) {
         data = property(s.win, name, true, &type, &n);
         // The event told of a piece that was taken already
         if (type == None) continue;
@@ -931,6 +965,7 @@ static uint8_t* received(Atom name, size_t most, size_t* len, bool* large) {
         if (!more) return out;
         if (*large) break;
     }
+    s.cut_off++;
     free(out);
     *len = 0;
     return NULL;
@@ -941,26 +976,33 @@ static uint8_t* fetch(Atom kind, size_t most, size_t* len, bool* large) {
     for (int i = 0; i < s.copied_n; i++) {
         Copied* c = &s.copied[i];
         if (c->kind != kind) continue;
-        if (c->len > most) return *large = true, NULL;
-        uint8_t* out = malloc(c->len + 1);
+        size_t n = c->block->len;
+        if (n > most) return *large = true, NULL;
+        uint8_t* out = malloc(n + 1);
         if (!out) return NULL;
-        memcpy(out, c->bytes, c->len);
-        out[c->len] = 0;
-        *len = c->len;
+        memcpy(out, c->block->bytes, n);
+        out[n] = 0;
+        *len = n;
         return out;
     }
     Window owner = s.copied_n ? None : x.XGetSelectionOwner(s.d, s.clipboard);
     // One paste asks for several kinds: who did not answer the first is not waited for again
-    if (owner == None || (owner == s.silent && nkw_now() - s.silent_at < 2 * PATIENCE)) return NULL;
+    uint64_t now = nkw_now();
+    if (owner == None || (owner == s.silent && now - s.silent_at < 2 * PATIENCE)) return NULL;
+    // and the kinds that come one after another have one time together
+    if (owner != s.giver || now - s.gave_at > SECOND / 5) s.give_until = now + WHOLE;
+    uint32_t cut_off = s.cut_off;
+    uint8_t* got = NULL;
+    Atom into = landing("NAPKIN_IN");
     XEvent e;
-    x.XDeleteProperty(s.d, s.win, A(NAPKIN_IN));
-    x.XConvertSelection(s.d, s.clipboard, kind, A(NAPKIN_IN), s.win, s.time);
-    if (!wait_for((Expected){SelectionNotify, s.win, s.clipboard, kind}, &e)) {
-        s.silent = owner, s.silent_at = nkw_now();
-        return NULL;
-    }
-    if (e.xselection.property == None) return NULL;
-    return received(A(NAPKIN_IN), most, len, large);
+    x.XDeleteProperty(s.d, s.win, into);
+    x.XConvertSelection(s.d, s.clipboard, kind, into, s.win, s.time);
+    if (!wait_for((Expected){SelectionNotify, s.win, s.clipboard, kind}, s.give_until, &e)) s.cut_off++;
+    else if (e.xselection.property != None) got = received(into, most, s.give_until, len, large);
+    now = nkw_now();
+    if (s.cut_off != cut_off && !*large) s.silent = owner, s.silent_at = now;
+    s.giver = got ? None : owner, s.gave_at = now;
+    return got;
 }
 
 static int hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
@@ -996,7 +1038,6 @@ char* nkw_paths(const char* list, size_t len, size_t* bytes, uint32_t* count) {
 
 enum { CLIP_TEXT, CLIP_CARDS, CLIP_FILES, CLIP_PNG };
 static const char CARDS[] = "io.github.rassul-red.napkin-canvas.cards";
-static Atom atom(const char* name) { return x.XInternAtom(s.d, name, False); }
 // What is copied, and its length. `len` is `UINT64_MAX` for more than `most`. Good until the next call.
 const uint8_t* nkw_paste(uint32_t what, uint64_t most, uint64_t* len) {
     static uint8_t* held;
@@ -1033,25 +1074,40 @@ const uint8_t* nkw_paste(uint32_t what, uint64_t most, uint64_t* len) {
 
 // ---- What is copied here
 
+static void let_block_go(Block* b) { if (b && !--b->refs) free(b); }
 static void forget_copied(void) {
-    for (int i = 0; i < s.copied_n; i++) free(s.copied[i].bytes);
+    for (int i = 0; i < s.copied_n; i++) let_block_go(s.copied[i].block);
     s.copied_n = 0;
 }
-static bool add_copied(Atom kind, const uint8_t* bytes, size_t len) {
-    uint8_t* copy = malloc(len + 1);
-    if (!copy || s.copied_n == 8) return free(copy), false;
-    memcpy(copy, bytes, len);
-    s.copied[s.copied_n++] = (Copied){kind, copy, len};
+static bool add_copied(const Atom* kinds, int n, const uint8_t* bytes, size_t len) {
+    Block* b = s.copied_n + n > 8 ? NULL : malloc(sizeof *b + len);
+    if (!b) return false;
+    memcpy(b->bytes, bytes, len);
+    b->refs = (uint32_t)n, b->len = len;
+    for (int i = 0; i < n; i++) s.copied[s.copied_n++] = (Copied){kinds[i], b};
     return true;
 }
 static bool add_text(const uint8_t* bytes, size_t len) {
-    return add_copied(A(UTF8_STRING), bytes, len) && add_copied(atom("text/plain;charset=utf-8"), bytes, len) &&
-           add_copied(atom("text/plain"), bytes, len) && add_copied(A(TEXT), bytes, len);
+    return add_copied((Atom[]){A(UTF8_STRING), atom("text/plain;charset=utf-8"), atom("text/plain"), A(TEXT)}, 4, bytes, len);
+}
+static void drop_sending(Sending** at) {
+    Sending* gone = *at;
+    *at = gone->next;
+    bool others = false;
+    for (Sending* n = s.sending; n; n = n->next) others |= n->to == gone->to;
+    if (!others) x.XSelectInput(s.d, gone->to, NoEventMask);
+    let_block_go(gone->block);
+    free(gone);
+}
+// A program that never takes its next piece would keep the memory for good.
+static void drop_stalled(void) {
+    for (Sending** p = &s.sending; *p;) if (nkw_now() - (*p)->since > 5 * PATIENCE) drop_sending(p); else p = &(*p)->next;
 }
 uint32_t nkw_copy(uint32_t what, const uint8_t* bytes, uint64_t len, const uint8_t* text, uint64_t text_len) {
     if (!s.d || s.dead) return 0;
+    drop_stalled();
     forget_copied();
-    bool ok = what == CLIP_TEXT ? add_text(bytes, len) : add_copied(atom(what == CLIP_CARDS ? CARDS : "image/png"), bytes, len);
+    bool ok = what == CLIP_TEXT ? add_text(bytes, len) : add_copied((Atom[]){atom(what == CLIP_CARDS ? CARDS : "image/png")}, 1, bytes, len);
     if (ok && text_len) ok = add_text(text, text_len);
     if (ok) {
         x.XSetSelectionOwner(s.d, s.clipboard, s.win, s.time);
@@ -1068,28 +1124,22 @@ void nkw_use_clipboard(const char* name) {
     if (s.d) s.clipboard = atom(name);
 }
 
-static void drop_sending(Sending** at) {
-    Sending* gone = *at;
-    *at = gone->next;
-    bool others = false;
-    for (Sending* n = s.sending; n; n = n->next) others |= n->to == gone->to;
-    if (!others) x.XSelectInput(s.d, gone->to, NoEventMask);
-    free(gone->bytes);
-    free(gone);
-}
-static bool send_whole(Window to, Atom kind, Atom name, const Copied* c) {
-    if (c->len <= PIECE) {
-        x.XChangeProperty(s.d, to, name, kind, 8, PropModeReplace, c->bytes, (int)c->len);
+static bool send_whole(Window to, Atom kind, Atom name, Block* b) {
+    // Asked again into the same place, the program has given up what it was being sent there
+    for (Sending** p = &s.sending; *p;) if ((*p)->to == to && (*p)->property == name) drop_sending(p); else p = &(*p)->next;
+    if (b->len <= PIECE) {
+        x.XChangeProperty(s.d, to, name, kind, 8, PropModeReplace, b->bytes, (int)b->len);
         return true;
     }
-    // A program that never takes its next piece would keep the memory for good
-    for (Sending** p = &s.sending; *p;) if (nkw_now() - (*p)->since > 5 * PATIENCE) drop_sending(p); else p = &(*p)->next;
-    Sending* n = calloc(1, sizeof *n);
-    if (!n || !(n->bytes = malloc(c->len))) return free(n), false;
-    memcpy(n->bytes, c->bytes, c->len);
-    n->to = to, n->property = name, n->kind = kind, n->len = c->len, n->since = nkw_now(), n->next = s.sending;
+    drop_stalled();
+    int under_way = 0;
+    for (Sending* n = s.sending; n; n = n->next) under_way++;
+    Sending* n = under_way < MOST_SENDING ? calloc(1, sizeof *n) : NULL;
+    if (!n) return false;
+    b->refs++;
+    n->to = to, n->property = name, n->kind = kind, n->block = b, n->since = nkw_now(), n->next = s.sending;
     s.sending = n;
-    long size = (long)c->len;
+    long size = (long)b->len;
     x.XSelectInput(s.d, to, PropertyChangeMask);
     x.XChangeProperty(s.d, to, name, A(INCR), 32, PropModeReplace, (unsigned char*)&size, 1);
     return true;
@@ -1098,8 +1148,8 @@ static void send_next(XPropertyEvent* e) {
     for (Sending** p = &s.sending; *p; p = &(*p)->next) {
         Sending* n = *p;
         if (n->to != e->window || n->property != e->atom) continue;
-        size_t left = n->len - n->at, now = left < PIECE ? left : PIECE;
-        x.XChangeProperty(s.d, n->to, n->property, n->kind, 8, PropModeReplace, n->bytes + n->at, (int)now);
+        size_t left = n->block->len - n->at, now = left < PIECE ? left : PIECE;
+        x.XChangeProperty(s.d, n->to, n->property, n->kind, 8, PropModeReplace, n->block->bytes + n->at, (int)now);
         n->at += now, n->since = nkw_now();
         if (!now) drop_sending(p);
         return;
@@ -1118,7 +1168,7 @@ static bool give(Window to, Atom kind, Atom name) {
         x.XChangeProperty(s.d, to, name, XA_INTEGER, 32, PropModeReplace, (unsigned char*)&at, 1);
         return true;
     }
-    for (int i = 0; i < s.copied_n; i++) if (s.copied[i].kind == kind) return send_whole(to, kind, name, &s.copied[i]);
+    for (int i = 0; i < s.copied_n; i++) if (s.copied[i].kind == kind) return send_whole(to, kind, name, s.copied[i].block);
     return false;
 }
 static void on_asked(XSelectionRequestEvent* e) {
@@ -1200,8 +1250,9 @@ static void on_drag(XClientMessageEvent* e) {
         // How many there are is only in the list itself
         if (s.drag_files && !s.drag_asked) {
             s.drag_asked = true;
-            x.XDeleteProperty(s.d, s.win, A(NAPKIN_DROPPED));
-            x.XConvertSelection(s.d, A(XdndSelection), atom("text/uri-list"), A(NAPKIN_DROPPED), s.win, (Time)l[3]);
+            s.drag_into = landing("NAPKIN_DROPPED");
+            x.XDeleteProperty(s.d, s.win, s.drag_into);
+            x.XConvertSelection(s.d, A(XdndSelection), atom("text/uri-list"), s.drag_into, s.win, (Time)l[3]);
         }
         tell_hover();
     } else if (e->message_type == A(XdndLeave)) {
@@ -1215,7 +1266,7 @@ static void on_drag(XClientMessageEvent* e) {
 static void on_dragged_list(XSelectionEvent* e) {
     size_t n = 0;
     bool large = false;
-    uint8_t* list = e->property == None ? NULL : received(A(NAPKIN_DROPPED), MOST_TEXT, &n, &large);
+    uint8_t* list = e->property == None ? NULL : received(s.drag_into, MOST_TEXT, nkw_now() + WHOLE, &n, &large);
     if (s.drag != None && s.drag_asked && !s.drag_there) {
         if (list) s.drag_paths = nkw_paths((char*)list, n, &s.drag_bytes, &s.drag_count);
         s.drag_there = true;
@@ -1434,21 +1485,52 @@ static void watch_ends(bool on) {
     }
 }
 
-static void start_drawing(bool vulkan) {
-    s.device = vulkan ? nkv_new_device() : 0;
-    if (s.device && !nkv_attach(s.device, s.d, s.win)) {
-        nkv_free(s.device);
-        s.device = 0;
-    }
-    if (!s.device) s.device = nkv_new_plain_device();
-    s.queue = nkv_new_queue(s.device);
-    s.refused = 0;
+static void free_drawer(Drawer d) {
+    nkv_free(d.queue);
+    nkv_free(d.device);
 }
-static void stop_drawing(void) {
+static void end_card(void) {
     nkv_detach();
-    nkv_free(s.plain);
-    s.broken[s.broken_n++] = s.queue, s.broken[s.broken_n++] = s.device;
-    s.plain = s.queue = s.device = 0;
+    s.broken[s.broken_n++] = s.card;
+    s.card = (Drawer){0};
+}
+// By the graphics card there is, or the first that can show something in this window; by the CPU without one.
+static void start_card(void) {
+    s.by_card = false, s.try_at = 0, s.refused = 0;
+    while (s.broken_n < sizeof s.broken / sizeof *s.broken) {
+        if (!s.card.device) s.card.device = nkv_new_device();
+        if (!s.card.device) break;
+        if (nkv_attach(s.card.device, s.d, s.win)) {
+            if (!s.card.queue) s.card.queue = nkv_new_queue(s.card.device);
+            nkv_free(s.plain);
+            s.plain = 0, s.by_card = true;
+            return;
+        }
+        nkv_pass_over(s.card.device);
+        s.losses = s.tries = 0;
+        end_card();
+    }
+    if (!s.cpu.device) s.cpu.device = nkv_new_plain_device(), s.cpu.queue = nkv_new_queue(s.cpu.device);
+}
+// The card went away: it may come back, but not for ever.
+static void lose_card(void) {
+    if (++s.losses >= MOST_LOSSES) {
+        nkv_pass_over(s.card.device);
+        s.losses = s.tries = 0;
+    }
+    end_card();
+    start_card();
+}
+// It takes no frames, as while a screen sleeps: the CPU draws until it does again.
+static void rest_card(void) {
+    if (s.tries >= MOST_TRIES) {
+        s.losses = MOST_LOSSES;
+        return lose_card();
+    }
+    nkv_detach();
+    s.by_card = false, s.refused = 0;
+    s.try_at = nkw_now() + (NEXT_TRY << s.tries++);
+    if (!s.cpu.device) s.cpu.device = nkv_new_plain_device(), s.cpu.queue = nkv_new_queue(s.cpu.device);
 }
 
 void nkw_set_title(const char* title, uint64_t len) {
@@ -1557,7 +1639,7 @@ uint32_t nkw_open(const Wanted* wanted, const char* title, uint64_t title_len) {
     if (wanted->activate) x.XMapRaised(d, s.win);
     else x.XMapWindow(d, s.win);
     x.XSync(d, False);
-    start_drawing(true);
+    start_card();
     start_ticks();
     nkd_start();
     watch_ends(true);
@@ -1568,8 +1650,11 @@ void nkw_close(void) {
     watch_ends(false);
     nkd_stop();
     if (!s.dead) hand_over();
-    stop_drawing();
-    for (uint32_t i = 0; i < s.broken_n; i++) nkv_free(s.broken[i]);
+    nkv_detach();
+    nkv_free(s.plain);
+    for (uint32_t i = 0; i < s.broken_n; i++) free_drawer(s.broken[i]);
+    free_drawer(s.card);
+    free_drawer(s.cpu);
 #ifdef WITH_PRESENT
     if (s.present) x.xcb_disconnect(s.present);
 #endif
@@ -1597,8 +1682,8 @@ double nkw_metrics(uint32_t* w, uint32_t* h) {
     return s.d ? s.scale : 1;
 }
 uint64_t nkw_window_id(void) { return s.win; }
-uint64_t nkw_device(void) { return s.device; }
-uint64_t nkw_queue(void) { return s.queue; }
+uint64_t nkw_device(void) { return s.by_card ? s.card.device : s.cpu.device; }
+uint64_t nkw_queue(void) { return s.by_card ? s.card.queue : s.cpu.queue; }
 void nkw_set_theme(uint32_t dark) {
     if (s.d && !s.dead) set_string(A(_GTK_THEME_VARIANT), A(UTF8_STRING), dark ? "dark" : "light", dark ? 4 : 5);
 }
@@ -1624,28 +1709,27 @@ uint64_t nkw_ask(uint32_t save, const char* title, const char* dir, const char* 
 
 uint64_t nkw_next_frame(uint32_t* w, uint32_t* h) {
     if (!s.d || s.dead || !s.w || !s.h) return 0;
-    // One that takes no frame for seconds, or broke for the third time, is not worth another try
-    bool stuck = s.refused >= 30;
-    if (nkv_is_lost(s.device) || stuck) {
-        stop_drawing();
-        start_drawing(!stuck && s.renewed++ < 2);
-    }
-    if (nkv_is_plain(s.device)) {
+    if (s.by_card && nkv_is_lost(s.card.device)) lose_card();
+    else if (s.by_card && s.refused >= (s.tries ? STILL_STALLED : STALLED)) rest_card();
+    else if (s.try_at && nkw_now() >= s.try_at) start_card();
+    if (!s.by_card) {
         if (!s.plain || s.plain_w != s.w || s.plain_h != s.h) {
             nkv_free(s.plain);
-            s.plain = nkv_new_texture(s.device, PX_COLOR, s.w, s.h, 0, 1);
+            s.plain = nkv_new_texture(s.cpu.device, PX_COLOR, s.w, s.h, 0, 1);
             s.plain_w = s.w, s.plain_h = s.h;
         }
         *w = s.w, *h = s.h;
         return s.plain;
     }
-    uint64_t t = nkv_next(s.device, s.w, s.h, w, h);
+    uint64_t t = nkv_next(s.card.device, s.w, s.h, w, h);
     s.refused = t ? 0 : s.refused + 1;
+    s.taken = t ? s.taken + 1 : 0;
+    if (s.taken == TAKES_AGAIN) s.tries = 0;
     return t;
 }
 void nkw_show_frame(void) {
     if (!s.d || s.dead) return;
-    if (!nkv_is_plain(s.device)) {
+    if (s.by_card) {
         nkv_show();
         return;
     }

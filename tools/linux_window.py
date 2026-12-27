@@ -2,18 +2,19 @@
 """The window on Linux, driven from outside as a person and other programs do: mouse, wheel and keys that X makes, accents of a
 Brazilian keyboard, the clipboard, files dragged from a GTK window, the folder dialog of the desktop, no graphics card.
 
-    python3 -I tools/linux_window.py [--only hands,typing,clipboard,rude,drop,dialog,disk,gpu] [--out DIR] [--napkin BINARY]
+    python3 -I tools/linux_window.py [--only hands,typing,clipboard,rude,drop,dialog,disk,gpu,cards] [--out DIR] [--napkin BINARY]
 
 --out   where the pictures go; without it none are taken
 
 Each part has an Xvfb, a D-Bus session, a home, a board and a port of its own, and all parts run at once. Nothing of the
 desktop it is started from is touched. Needs Xvfb, xdotool, xclip, setxkbmap, dbus-run-session and ImageMagick, for `drop`
-PyGObject with GTK 3, and for `dialog` xdg-desktop-portal with its GTK backend. Ends with 1 when a check failed. What needs no
+PyGObject with GTK 3, for `dialog` xdg-desktop-portal with its GTK backend, and for `cards` clang or gcc and the Vulkan driver of
+Mesa that draws by the CPU. Ends with 1 when a check failed. What needs no
 other program is in tools/tabs_window.py, which runs here too."""
-import argparse, ctypes, json, os, pathlib, shutil, signal, socket, subprocess, sys, tempfile, time, urllib.parse
+import argparse, ctypes, json, os, pathlib, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-PARTS = "hands,typing,clipboard,rude,drop,dialog,disk,gpu"
+PARTS = "hands,typing,clipboard,rude,drop,dialog,disk,gpu,cards"
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--napkin", default=str(HERE / "target/release/napkin")); ap.add_argument("--out"); ap.add_argument("--only", default=PARTS)
 ap.add_argument("--inside", help=argparse.SUPPRESS); a = ap.parse_args()
@@ -216,10 +217,23 @@ class Client:
 
     def ask(s, kind, into): s.x.XConvertSelection(s.d, *map(ctypes.c_ulong, (s.atom("CLIPBOARD"), s.atom(kind), s.atom(into), s.w, 0))); s.x.XSync(s.d, 0)
 
-    def get(s, name):
+    def drip(s, seconds):
+        """Has text to give, and gives a byte of it a second, whether that is taken or not."""
+        s.own(); e = (ctypes.c_long * 24)(); put = lambda kind, form, data, n: (s.x.XChangeProperty(s.d, ctypes.c_ulong(to), ctypes.c_ulong(into), ctypes.c_ulong(s.atom(kind)), form, 0, data, n), s.x.XSync(s.d, 0)); to = None; end = time.time() + 60
+        while time.time() < end:
+            while s.x.XPending(s.d):
+                s.x.XNextEvent(s.d, e)
+                if e[0] & 0xffffffff != 30: continue
+                text = e[7] == s.atom("UTF8_STRING")
+                if text: to, into = e[5], e[8]; put("INCR", 32, (ctypes.c_long * 1)(99), 1); end = time.time() + seconds
+                s.x.XSendEvent(s.d, ctypes.c_ulong(e[5]), 0, ctypes.c_long(0), (ctypes.c_long * 24)(31, 0, 1, s.d.value, e[5], e[6], e[7], e[8] if text else 0, e[9])); s.x.XSync(s.d, 0)
+            time.sleep(1 if to else 0.02)
+            if to: put("UTF8_STRING", 8, b"x", 1)
+
+    def get(s, name, take=1):
         """Type and bytes of a property, which is taken away; None when it is not there."""
         kind, form, n, left, data = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p()
-        s.x.XGetWindowProperty(s.d, ctypes.c_ulong(s.w), ctypes.c_ulong(s.atom(name)), ctypes.c_long(0), ctypes.c_long(1 << 24), 1, ctypes.c_ulong(0), *map(ctypes.byref, (kind, form, n, left, data)))
+        s.x.XGetWindowProperty(s.d, ctypes.c_ulong(s.w), ctypes.c_ulong(s.atom(name)), ctypes.c_long(0), ctypes.c_long(1 << 24), take, ctypes.c_ulong(0), *map(ctypes.byref, (kind, form, n, left, data)))
         if not kind.value: return None
         got = ctypes.string_at(data, n.value * (8 if form.value == 32 else form.value // 8)); s.x.XFree(data); return kind.value, got
 
@@ -242,6 +256,13 @@ def rude():
             else: ends.add(name)
         time.sleep(0.002)
     check("two long texts at once reach a program that asked for both", begun == {"ONE", "TWO"} and all(v == long.encode() for v in got.values()), (begun, ends, {k: len(v) for k, v in got.items()}))
+    held = lambda: int(pathlib.Path(f"/proc/{w.p.pid}/statm").read_text().split()[1]) * 4096; before = held(); names = [f"NEVER_TAKEN_{i}" for i in range(20)]
+    for name in names: other.ask("UTF8_STRING", name)
+    time.sleep(0.5); w.state(); waiting = [n for n in names if other.get(n, take=0)]; more = held() - before; check("who asks 20 times and takes nothing is sent 16", waiting == names[:16], waiting); check("and they share one text", more < 4 * len(long), more); print("      ", more >> 10, "KB more for", len(long) >> 10, "KB of text")
+    time.sleep(10.5); other.ask("UTF8_STRING", names[18]); time.sleep(0.3); check("after ten seconds others get their turn", other.get(names[18], take=0))
+    x("key", "ctrl+a", "BackSpace"); time.sleep(0.3); slow = Client(); threading.Thread(target=slow.drip, args=(12,), daemon=True).start(); time.sleep(0.3); from_ = time.time(); keys("ctrl+v"); st = w.state(); took = time.time() - from_
+    check("a text that never ends holds the window up for five seconds", took < 6.5, took); print("       for", round(took, 2), "s"); check("and none of it is pasted", (st["card_editor"] or {}).get("text") == "", st["card_editor"])
+    give("UTF8_STRING", long.encode()); keys("ctrl+v"); w.until("what is copied next arrives whole while the other goes on", lambda st: (st["card_editor"] or {}).get("text") == long, lambda st: len((st["card_editor"] or {}).get("text") or ""))
     for kind in ("ATOM_PAIR", "STRING"): other.put("PAIR", kind, 8, b"1234567", 7); other.ask("MULTIPLE", "PAIR"); time.sleep(0.1)
     other.put("XdndTypeList", "ATOM", 8, b"1234567", 7); other.send(w.id, "XdndEnter", other.w, 5 << 24 | 1, 0, 0, 0); other.send(w.id, "XdndPosition", other.w, 0, 0, 0, 0); time.sleep(0.2)
     check("lists that are none change nothing", w.p.poll() is None and w.state()["toast"] is None, w.p.poll()); other.send(w.id, "XdndLeave", other.w, 0, 0, 0, 0)
@@ -303,11 +324,83 @@ def gpu():
     for name in ("software", "cpu", "refuse", "no-vulkan"): much = difference(shots["vulkan"], shots[name]); print("      ", name, "differs from it in", int(much), "of 1260000 pixels"); check(f"{name}: the same picture", much < 1260000 * 0.004, much)
 
 
+# ---- graphics cards that cannot show the window, or stop for a while
+
+
+# Stands before the real Vulkan: the first CANNOT_SHOW cards cannot show a window, and while the file STALL is there no card has a frame.
+CARDS = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "vk.h"
+#define VK_TIMEOUT ((VkResult)2)
+static PFN_vkGetInstanceProcAddr real;
+static PFN_vkGetDeviceProcAddr real_of_device;
+static PFN_vkGetPhysicalDeviceSurfaceSupportKHR real_support;
+static PFN_vkAcquireNextImageKHR real_acquire;
+static VkPhysicalDevice cards[16];
+static int card_n;
+static VkResult support(VkPhysicalDevice p, uint32_t family, VkSurfaceKHR surface, VkBool32* can) {
+    int i = 0;
+    while (i < card_n && cards[i] != p) i++;
+    if (i == card_n) cards[card_n++] = p;
+    VkResult r = real_support(p, family, surface, can);
+    if (i < atoi(getenv("CANNOT_SHOW"))) *can = VK_FALSE;
+    fprintf(stderr, "card %d %s\\n", i, *can ? "shows" : "cannot show");
+    return r;
+}
+static VkResult acquire(VkDevice d, VkSwapchainKHR chain, uint64_t timeout, VkSemaphore ready, VkFence fence, uint32_t* i) {
+    if (access(getenv("STALL"), F_OK)) return real_acquire(d, chain, timeout, ready, fence, i);
+    usleep(timeout / 1000);
+    return VK_TIMEOUT;
+}
+static PFN_vkVoidFunction of_device(VkDevice d, const char* name) {
+    PFN_vkVoidFunction f = real_of_device(d, name);
+    if (strcmp(name, "vkAcquireNextImageKHR")) return f;
+    real_acquire = (PFN_vkAcquireNextImageKHR)f;
+    return (PFN_vkVoidFunction)acquire;
+}
+PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance it, const char* name) {
+    if (!real) real = (PFN_vkGetInstanceProcAddr)dlsym(dlopen(getenv("REAL_VULKAN"), RTLD_NOW | RTLD_LOCAL), "vkGetInstanceProcAddr");
+    PFN_vkVoidFunction f = real(it, name);
+    if (!strcmp(name, "vkGetDeviceProcAddr")) return real_of_device = (PFN_vkGetDeviceProcAddr)f, (PFN_vkVoidFunction)of_device;
+    if (!strcmp(name, "vkGetPhysicalDeviceSurfaceSupportKHR")) return real_support = (PFN_vkGetPhysicalDeviceSurfaceSupportKHR)f, (PFN_vkVoidFunction)support;
+    return f;
+}
+"""
+
+
+def library(name):
+    """Where the system has it."""
+    ctypes.CDLL(name); return next(line.split()[-1] for line in open("/proc/self/maps") if pathlib.Path(name).name in line)
+
+
+def cards():
+    folder = deck(); stall = ROOT / "no-frames"; fake = ROOT / "fake"; fake.mkdir(); (fake / "cards.c").write_text(CARDS); built = run(shutil.which("clang") or "gcc", "-shared", "-fPIC", "-I", HERE / "pkg/mac/native", "-o", fake / "libvulkan.so.1", fake / "cards.c", "-ldl")
+    if not check("the Vulkan that fails is built", built.returncode == 0, built.stderr): return
+    icd = json.loads(pathlib.Path("/usr/share/vulkan/icd.d/lvp_icd.json").read_text()); driver = library(icd["ICD"]["library_path"]); icds = []
+    for i in range(2): icd["ICD"]["library_path"] = str(shutil.copy(driver, fake / f"card{i}.so")); icds.append(fake / f"card{i}.json"); icds[i].write_text(json.dumps(icd))
+    env = dict(LD_LIBRARY_PATH=str(fake), REAL_VULKAN=library("libvulkan.so.1"), STALL=str(stall), VK_DRIVER_FILES=":".join(map(str, icds))); by_cpu = lambda w: w.state()["frame"]["byCpu"]; told = lambda home: (ROOT / home / "log.txt").read_text()
+
+    w = Window(folder, home="second", CANNOT_SHOW="1", **env); time.sleep(0.7); good = w.picture("cards-second"); check("the second card draws when the first cannot show the window", not by_cpu(w) and "card 0 cannot show" in told("second") and "card 1 shows" in told("second"), told("second")); check("second: ends in order", w.quit() == 0, told("second")[-500:])
+    w = Window(folder, home="neither", CANNOT_SHOW="2", **env); time.sleep(0.7); much = difference(good, w.picture("cards-neither")); check("the CPU draws when no card can", by_cpu(w) and "card 1 cannot show" in told("neither"), told("neither")); check("neither: the same picture", much < 1260000 * 0.004, much); check("neither: ends in order", w.quit() == 0, told("neither")[-500:])
+
+    w = Window(folder, home="stall", CANNOT_SHOW="0", **env); time.sleep(0.7); check("a card draws", not by_cpu(w)); before = w.picture("cards-before"); stall.touch(); from_ = time.time()
+    w.until("the CPU draws when it gives no frames", lambda st: st["frame"]["byCpu"], lambda st: st["frame"], seconds=10); print("       after", round(time.time() - from_, 2), "s"); w.to(700, 200); x("click", 5); time.sleep(0.4); w.state(); check("and the board moves", difference(before, w.picture("cards-stalled")) > 1000)
+    end = time.time() + 7; slowest = 0
+    while time.time() < end: from_ = time.time(); w.state(); slowest = max(slowest, time.time() - from_); time.sleep(0.1)
+    check("still without frames it is tried again, and the CPU goes on", by_cpu(w)); print("       the slowest answer took", round(slowest, 2), "s"); x("click", 4); stall.unlink(); from_ = time.time()
+    w.until("the card draws again once it can", lambda st: not st["frame"]["byCpu"], lambda st: st["frame"], seconds=14); print("       after", round(time.time() - from_, 2), "s"); time.sleep(0.5); w.state(); much = difference(before, w.picture("cards-after")); check("stall: the same picture", much < 1260000 * 0.004, much); check("stall: ends in order", w.quit() == 0, told("stall")[-500:])
+
+
 def inside():
     """One part, in an Xvfb and a D-Bus session of its own."""
     part = a.only
     if OUT: OUT.mkdir(parents=True, exist_ok=True)
-    try: {"hands": hands, "typing": typing, "clipboard": clipboard, "rude": rude, "drop": drop, "dialog": dialog, "disk": disk, "gpu": gpu}[part]()
+    try: {"hands": hands, "typing": typing, "clipboard": clipboard, "rude": rude, "drop": drop, "dialog": dialog, "disk": disk, "gpu": gpu, "cards": cards}[part]()
     except (OSError, LookupError, ValueError, TypeError, subprocess.SubprocessError) as why: check(f"{part} to the end", False, repr(why))
     finally:
         for w in list(WINDOWS): w.p.kill(); w.p.wait()
