@@ -54,7 +54,8 @@ tell_desktop() {
 }
 
 staged=""
-trap '[ -z "$staged" ] || rm -rf "$staged"' EXIT
+staged_data=""
+trap '[ -z "$staged" ] || rm -rf "$staged"; [ -z "$staged_data" ] || rm -rf "$staged_data"' EXIT
 trap 'exit 1' HUP INT TERM
 
 if [ -n "$remove" ]; then
@@ -101,31 +102,33 @@ fi
 version=$("$binary" --version)
 
 mkdir -p "$(dirname "$program")" "$(dirname "$entry")" "$(dirname "$icon")" "$(dirname "$list")"
-# Beside the program, so that it can be moved into place: a napkin that runs keeps the file it was started from.
+# Each on the disk it goes to, so that it can be moved into place: whole or not at all, and a napkin that runs keeps the
+# file it was started from.
 staged=$(mktemp -d "$(dirname "$program")/.napkin.XXXXXX")
+staged_data=$(mktemp -d "$(dirname "$list")/.new.XXXXXX")
 cp "$binary" "$staged/program"
-cp packaging/macos/icon.svg "$staged/icon"
+cp packaging/macos/icon.svg "$staged_data/icon"
 # Desktops do not all look into ~/.local/bin, so the entry has the whole path, quoted as its format wants it.
 quoted=$(printf '%s' "$program" | sed 's/[\\"`$]/\\\\&/g; s/%/%%/g; s/[\\&|]/\\&/g')
-sed "s|@NAPKIN@|\"$quoted\"|" packaging/linux/napkin-canvas.desktop >"$staged/entry"
+sed "s|@NAPKIN@|\"$quoted\"|" packaging/linux/napkin-canvas.desktop >"$staged_data/entry"
 chmod 755 "$staged/program"
-chmod 644 "$staged/icon" "$staged/entry"
+chmod 644 "$staged_data/icon" "$staged_data/entry"
 
 {
 	other_lines
 	line_of "$staged/program" "$program"
-	line_of "$staged/entry" "$entry"
-	line_of "$staged/icon" "$icon"
-} >"$staged/list"
+	line_of "$staged_data/entry" "$entry"
+	line_of "$staged_data/icon" "$icon"
+} >"$staged_data/list"
 refuse_strangers
 # Until all three are in place both the old and the new ones are known, or a stop in between would leave strangers
-[ ! -f "$list" ] || cat "$list" >"$staged/both"
-cat "$staged/list" >>"$staged/both"
-mv "$staged/both" "$list"
+[ ! -f "$list" ] || cat "$list" >"$staged_data/both"
+cat "$staged_data/list" >>"$staged_data/both"
+mv "$staged_data/both" "$list"
 mv "$staged/program" "$program"
-mv "$staged/icon" "$icon"
-mv "$staged/entry" "$entry"
-mv "$staged/list" "$list"
+mv "$staged_data/icon" "$icon"
+mv "$staged_data/entry" "$entry"
+mv "$staged_data/list" "$list"
 tell_desktop
 echo "Installed $version: $program"
 echo "It is in the launcher as Napkin Canvas, and \`napkin open\` starts it from a terminal."

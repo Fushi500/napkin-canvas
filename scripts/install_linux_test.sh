@@ -23,8 +23,8 @@ fail() {
 	exit 1
 }
 does() { scripts/install-linux.sh "$@" >"$dir/said" 2>&1; }
-# Nothing half done stays beside the program
-tidy() { [ -z "$(find "$bin" -name '.napkin.*')" ]; }
+# Nothing half done stays
+tidy() { [ -z "$(find "$bin" "$XDG_DATA_HOME" -name '.n*' 2>/dev/null)" ]; }
 
 cp "$dir/stranger" "$bin/napkin"
 if does -b "$dir/napkin1"; then fail "installed over another program"; fi
