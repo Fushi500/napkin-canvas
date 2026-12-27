@@ -6,7 +6,7 @@ Brazilian keyboard, the clipboard, files dragged from a GTK window, the folder d
 
 --out   where the pictures go; without it none are taken
 
-Each part has an Xvfb, a D-Bus session, a home, a board and a port of its own, and all parts run at once. Nothing of the
+Each part has an Xvfb, a D-Bus session, a home, a board and a port of its own, with two parts running at a time. Nothing of the
 desktop it is started from is touched. Needs Xvfb, xdotool, xclip, setxkbmap, dbus-run-session and ImageMagick, for `drop`
 PyGObject with GTK 3, for `dialog` xdg-desktop-portal with its GTK backend, and for `cards` clang or gcc and the Vulkan driver of
 Mesa that draws by the CPU. Ends with 1 when a check failed. What needs no
@@ -91,7 +91,8 @@ class Window:
     def drag(s, from_, to, button=1, steps=12):
         s.to(*from_); x("mousedown", button)
         for i in range(1, steps + 1): s.to(from_[0] + (to[0] - from_[0]) * i / steps, from_[1] + (to[1] - from_[1]) * i / steps)
-        time.sleep(0.15); x("mouseup", button); time.sleep(0.3)  # held still, or the board is flung
+        # Start the pause that prevents a fling after the app has processed the drag.
+        s.state(); time.sleep(0.15); x("mouseup", button); time.sleep(0.3)
 
     def picture(s, name):
         """The path of a picture of what is on the screen."""
@@ -146,7 +147,9 @@ def hands():
     x("type", "--delay", "25", "one two three"); time.sleep(0.3); keys("ctrl+BackSpace"); st = w.until("Ctrl+Backspace takes a word", lambda st: st["card_editor"]["text"] == "one two ", lambda st: st["card_editor"])
     keys("Home"); x("type", "zero "); keys("ctrl+Right", "ctrl+shift+Right"); st = w.state(); check("Ctrl and arrows go by words", st["card_editor"]["selection"] is not None and st["card_editor"]["text"] == "zero one two ", st["card_editor"])
     keys("Escape"); n = w.card(kind="note"); w.click(*middle(n)); r = n["screen"]; w.drag((r["x"] + r["w"], r["y"] + r["h"]), (r["x"] + r["w"] + 60, r["y"] + r["h"] + 50)); now = w.card(kind="note")["screen"]
-    check("a corner resizes it", now["w"] > r["w"] + 40 and now["h"] > r["h"] + 30 and abs(now["x"] - r["x"]) < 1, (r, now)); keys("Delete"); check("Delete removes it", not [c for c in w.state()["cards"] if c["kind"] == "note"])
+    check("a corner resizes it", now["w"] > r["w"] + 40 and now["h"] > r["h"] + 30 and abs(now["x"] - r["x"]) < 1, (r, now))
+    keys("Delete")
+    w.until("Delete removes it", lambda st: not any(c["kind"] == "note" for c in st["cards"]), lambda st: st["selected_cards"])
     w.click(1200, 200, button=3); keys("Escape")
     c = w.card(1); w.click(*middle(c), button=3); time.sleep(0.3); w.picture("menu"); keys("Escape")
     keys("ctrl+q"); time.sleep(0.5)
@@ -215,6 +218,10 @@ class Client:
         s.d = p(s.x.XOpenDisplay(None)); s.w = s.x.XCreateSimpleWindow(s.d, u(s.x.XDefaultRootWindow(s.d)), 0, 0, 9, 9, 0, u(0), u(0)); s.x.XSelectInput(s.d, u(s.w), ctypes.c_long(1 << 22))
 
     def atom(s, name): return s.x.XInternAtom(s.d, name.encode(), 0)
+    def owner(s):
+        s.x.XGetSelectionOwner.restype = ctypes.c_ulong
+        return s.x.XGetSelectionOwner(s.d, ctypes.c_ulong(s.atom("CLIPBOARD")))
+
     def own(s): s.x.XSetSelectionOwner(s.d, ctypes.c_ulong(s.atom("CLIPBOARD")), ctypes.c_ulong(s.w), ctypes.c_ulong(0)); s.x.XSync(s.d, 0)
 
     def put(s, name, kind, format, data, n):
@@ -270,6 +277,9 @@ def behind(work, *args, wait=0.3): threading.Thread(target=work, args=args, daem
 def rude():
     w = Window(deck()); other = Client(); w.to(700, 600); long = "0123456789abcdef" * 40000; pair = ("UTF8_STRING", "ONE", "text/plain", "TWO")
     keys("n"); w.click(700, 600); give("UTF8_STRING", long.encode()); keys("ctrl+v"); w.until("a long text goes into a note", lambda st: (st["card_editor"] or {}).get("text") == long, lambda st: len((st["card_editor"] or {}).get("text") or "")); keys("ctrl+a", "ctrl+c")
+    end = time.monotonic() + 6
+    while other.owner() != w.id and time.monotonic() < end: time.sleep(0.02)
+    if not check("the window owns the copied text", other.owner() == w.id): return w.quit()
     other.put("PAIR", "ATOM_PAIR", 32, (ctypes.c_long * 4)(*map(other.atom, pair)), 4); other.ask("MULTIPLE", "PAIR"); got = {"ONE": b"", "TWO": b""}; ends = set(); begun = set(); end = time.time() + 15
     while len(ends) < 2 and time.time() < end:
         for name in got:
@@ -282,9 +292,17 @@ def rude():
             else: ends.add(name)
         time.sleep(0.002)
     check("two long texts at once reach a program that asked for both", begun == {"ONE", "TWO"} and all(v == long.encode() for v in got.values()), (begun, ends, {k: len(v) for k, v in got.items()}))
-    held = lambda: int(pathlib.Path(f"/proc/{w.p.pid}/statm").read_text().split()[1]) * 4096; before = held(); names = [f"NEVER_TAKEN_{i}" for i in range(20)]
+    held = lambda: int(pathlib.Path(f"/proc/{w.p.pid}/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    before = held(); names = [f"NEVER_TAKEN_{i}" for i in range(20)]
     for name in names: other.ask("UTF8_STRING", name)
-    time.sleep(0.5); w.state(); waiting = [n for n in names if other.get(n, take=0)]; more = held() - before; check("who asks 20 times and takes nothing is sent 16", waiting == names[:16], waiting); check("and they share one text", more < 4 * len(long), more); print("      ", more >> 10, "KB more for", len(long) >> 10, "KB of text")
+    # The next X reply comes after all requests. A QA state call also allocates a copy of the entire note.
+    other.ask("TARGETS", "BARRIER")
+    end = time.monotonic() + 5
+    while not other.get("BARRIER"):
+        if time.monotonic() >= end: raise TimeoutError("waiting for the clipboard requests")
+        time.sleep(0.01)
+    waiting = [n for n in names if other.get(n, take=0)]; more = held() - before
+    check("who asks 20 times and takes nothing is sent 16", waiting == names[:16], waiting); check("and they share one text", more < 4 * len(long), more); print("      ", more >> 10, "KB more for", len(long) >> 10, "KB of text")
     time.sleep(10.5); other.ask("UTF8_STRING", names[18]); time.sleep(0.3); check("after ten seconds others get their turn", other.get(names[18], take=0))
     x("key", "ctrl+a", "BackSpace"); time.sleep(0.3); behind(Client().drip, {"UTF8_STRING": 12}); from_ = time.time(); keys("ctrl+v"); st = w.state(); took = time.time() - from_
     check("a text that never ends holds the window up for five seconds", took < 6.5, took); print("       for", round(took, 2), "s"); check("and none of it is pasted", (st["card_editor"] or {}).get("text") == "", st["card_editor"])
@@ -401,7 +419,10 @@ static VkResult acquire(VkDevice d, VkSwapchainKHR chain, uint64_t timeout, VkSe
     return VK_TIMEOUT;
 }
 static VkResult present(VkQueue queue, const VkPresentInfoKHR* info) {
-    if (getenv("FAIL_PRESENT")) return VK_ERROR_OUT_OF_DATE_KHR;
+    if (getenv("FAIL_PRESENT")) {
+        usleep(300000);
+        return VK_ERROR_OUT_OF_DATE_KHR;
+    }
     return real_present(queue, info);
 }
 static PFN_vkVoidFunction of_device(VkDevice d, const char* name) {
@@ -476,10 +497,9 @@ def inside():
     return 1 if FAILED else 0
 
 
-def main():
-    if sys.platform != "linux": sys.exit("needs Linux")
+def batch(parts):
     at_work = []
-    for n, part in enumerate(a.only.split(",")):
+    for part in parts:
         root = pathlib.Path(tempfile.mkdtemp(prefix=f"napkin-{part}-")).resolve(); r, wr = os.pipe()
         screen = subprocess.Popen(["Xvfb", "-displayfd", str(wr), "-screen", "0", "1400x900x24", "-noreset"], pass_fds=[wr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(wr)
@@ -495,7 +515,15 @@ def main():
         try: os.killpg(p.pid, signal.SIGKILL)
         except ProcessLookupError: pass
         screen.kill(); screen.wait(); said.seek(0); told = [l for l in said if l.strip() and not l.startswith("dbus-daemon") and "WARNING" not in l]; print(f"\n{part}\n{chr(10).join(l.rstrip() for l in told)}", flush=True); said.close(); bad += code != 0; shutil.rmtree(root, ignore_errors=True)
-    print(f"\n{bad} of {len(at_work)} parts failed"); return 1 if bad else 0
+    return bad
+
+
+def main():
+    if sys.platform != "linux": sys.exit("needs Linux")
+    # Each Mesa device can use every core. Nine windows at once starve the input and display loops.
+    parts = a.only.split(",")
+    bad = sum(batch(parts[i:i + 2]) for i in range(0, len(parts), 2))
+    print(f"\n{bad} of {len(parts)} parts failed"); return 1 if bad else 0
 
 
 sys.exit(inside() if a.inside else main())

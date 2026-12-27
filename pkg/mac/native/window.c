@@ -127,6 +127,8 @@ enum { ATOMS(ATOM_NUMBER) ATOM_COUNT };
 // Frames in a row that a graphics card does not take before the CPU draws, at first and when it is tried again
 #define STALLED 30
 #define STILL_STALLED 5
+// Rebuilding a swapchain for each failed presentation can take much longer than a frame.
+#define STALL_LIMIT (3 * (uint64_t)SECOND)
 // It is tried again after this long, then twice as long, and so on
 #define NEXT_TRY (5 * (uint64_t)SECOND)
 #define MOST_TRIES 6
@@ -167,6 +169,7 @@ static struct {
     uint64_t plain; // the frame, when the CPU draws
     uint32_t plain_w, plain_h;
     uint32_t refused, taken; // frames in a row
+    uint64_t refused_since;
     uint32_t tries, losses; // tries of this card since it last worked; how often it went away
     uint64_t try_at; // 0 when no card is to be tried again
     // Cards that broke, kept for whoever still has their numbers.
@@ -1725,10 +1728,16 @@ uint64_t nkw_ask(uint32_t save, const char* title, const char* dir, const char* 
 
 // ---- Frames
 
+static void missed_frame(void) {
+    if (!s.refused) s.refused_since = nkw_now();
+    s.refused++;
+    s.taken = 0;
+}
+
 uint64_t nkw_next_frame(uint32_t* w, uint32_t* h) {
     if (!s.d || s.dead || !s.w || !s.h) return 0;
     if (s.by_card && nkv_is_lost(s.card.device)) lose_card();
-    else if (s.by_card && s.refused >= (s.tries ? STILL_STALLED : STALLED)) rest_card();
+    else if (s.by_card && s.refused && (s.refused >= (s.tries ? STILL_STALLED : STALLED) || nkw_now() - s.refused_since >= STALL_LIMIT)) rest_card();
     else if (s.try_at && nkw_now() >= s.try_at) start_card();
     if (!s.by_card) {
         if (!s.plain || s.plain_w != s.w || s.plain_h != s.h) {
@@ -1740,7 +1749,7 @@ uint64_t nkw_next_frame(uint32_t* w, uint32_t* h) {
         return s.plain;
     }
     uint64_t t = nkv_next(s.card.device, s.w, s.h, w, h);
-    if (!t) s.refused++, s.taken = 0;
+    if (!t) missed_frame();
     return t;
 }
 void nkw_show_frame(void) {
@@ -1750,7 +1759,7 @@ void nkw_show_frame(void) {
             s.refused = 0;
             if (++s.taken == TAKES_AGAIN) s.tries = 0;
         } else {
-            s.refused++, s.taken = 0;
+            missed_frame();
             nkw_request_redraw();
         }
         return;
