@@ -53,9 +53,16 @@ priv fn LayoutBox.contains(b: LayoutBox, x: f64, y: f64) -> bool {
 
 /// Every element of the page in document order, with its box, computed style summary and source.
 pub fn inspect_elements(d: ArtboardDoc) -> Vec<model.ElementHit> {
+    let (hits, _) = inspect_prefix(d, std.u64.MAX)
+    hits
+}
+
+/// Count all boxes, but look up source spans and computed styles only for the requested prefix.
+pub fn inspect_prefix(d: ArtboardDoc, limit: u64) -> (Vec<model.ElementHit>, u64) {
+    let boxes = collect_boxes(d)
     let out: Vec<model.ElementHit> = []
-    for b in collect_boxes(d) { out.push(build_hit(d, b)) }
-    out
+    for i in 0..std.num.min(limit, boxes.len()) { out.push(build_hit(d, boxes[i])) }
+    (move out, boxes.len())
 }
 
 /// Every visible `<a href>` that leads outside (`http`, `https`, `mailto`, `tel`), as its clipped
