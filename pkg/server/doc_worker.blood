@@ -277,6 +277,9 @@ needs { sk.Lib, std.sys.Fs } fails { ServerError } {
     let page = me.docs[at].page
     let elements: Vec<model.ElementHit> = []
     let hit: Option<model.ElementHit> = .None
+    let fallback = if point.is_none() && selector.is_none() { DEFAULT_INSPECT_ALL_LIMIT } else { DEFAULT_INSPECT_LIMIT }
+    let cap = std.num.clamp(limit ?? fallback, 1, MAX_INSPECT_LIMIT)
+    let total: u64 = 0
     if point is .Some(p) {
         elements = doc.hit_test_stack(page, p.0, p.1)
         if selector is .Some(wanted) {
@@ -284,14 +287,16 @@ needs { sk.Lib, std.sys.Fs } fails { ServerError } {
             elements.retain { el => spans.contains(el.byte_span) }
         }
         hit = doc.hit_test(page, p.0, p.1)
+        total = elements.len()
     } else if selector is .Some(wanted) {
         elements = select(page, wanted)
+        total = elements.len()
     } else {
-        elements = doc.inspect_elements(page)
+        let (prefix, count) = doc.inspect_prefix(page, cap)
+        elements = move prefix
+        total = count
     }
-    let total = elements.len()
-    let fallback = if point.is_none() && selector.is_none() { DEFAULT_INSPECT_ALL_LIMIT } else { DEFAULT_INSPECT_LIMIT }
-    let shown = std.num.min(std.num.clamp(limit ?? fallback, 1, MAX_INSPECT_LIMIT), total)
+    let shown = std.num.min(cap, total)
     let hint: Option<str> = .None
     if total > shown {
         hint = .Some("Showing the first $shown of $total elements. Pass selector to narrow it, limit (up to $MAX_INSPECT_LIMIT) for more, or use artboard.tree for the outline.")
