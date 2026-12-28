@@ -78,6 +78,19 @@ test "elements are found by selector and by node id" {
     }
 }
 
+test "selector lookup distinguishes repeated labels and keeps the source span" {
+    provide { sk.Lib, std.sys.Host } {
+        let e = Engine.new()
+        let html = "<div><span class='label'>A</span></div><div><span class='label'>B</span></div><div><span class='label'>A</span></div>"
+        let d = page(mut e, html, 800, 600)?
+        let .Some(last) = find_element_by_selector(d, "div:last-child > .label") else { assert false; return }
+        let .Some(target) = d.source_map.find_by_selector("div:last-child > .label") else { assert false; return }
+        assert last.text == .Some("A") && last.byte_span == target.byte_span
+        d.free()
+        e.free()
+    }
+}
+
 priv fn hit_name(d: ArtboardDoc, x: f64, y: f64) -> str {
     let .Some(h) = hit_test(d, x, y) else { return "" }
     if h.classes.is_empty() { h.tag } else { "${h.tag}.${h.classes[0]}" }
