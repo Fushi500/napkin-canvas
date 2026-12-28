@@ -11,6 +11,9 @@ test "inspect reports boxes, styles and source spans" {
         let e = Engine.new()
         let d = cover(mut e)?
         let hits = inspect_elements(d)
+        let (first, total) = inspect_prefix(d, 3)
+        assert total == hits.len() && total > 3
+        assert first == hits.slice(0, 3)
         assert hits[0].tag == "html"
         let svg = false
         for h in hits {

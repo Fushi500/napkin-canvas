@@ -145,7 +145,7 @@ def hands():
     keys("ctrl+shift+z"); check("Ctrl+Shift+Z does it again", abs(w.card()["screen"]["y"] - moved["y"]) < 1, w.card()["screen"])
     keys("Escape", "n"); w.click(700, 600); w.until("N and a click make a note", lambda st: st["card_editor"], lambda st: st["tool"])
     x("type", "--delay", "25", "one two three"); time.sleep(0.3); keys("ctrl+BackSpace"); st = w.until("Ctrl+Backspace takes a word", lambda st: st["card_editor"]["text"] == "one two ", lambda st: st["card_editor"])
-    keys("Home"); x("type", "zero "); keys("ctrl+Right", "ctrl+shift+Right"); st = w.state(); check("Ctrl and arrows go by words", st["card_editor"]["selection"] is not None and st["card_editor"]["text"] == "zero one two ", st["card_editor"])
+    keys("Home"); x("type", "zero "); keys("ctrl+Right", "ctrl+shift+Right"); w.until("Ctrl and arrows go by words", lambda st: st["card_editor"]["selection"] is not None and st["card_editor"]["text"] == "zero one two ", lambda st: st["card_editor"])
     keys("Escape"); n = w.card(kind="note"); w.click(*middle(n)); r = n["screen"]; w.drag((r["x"] + r["w"], r["y"] + r["h"]), (r["x"] + r["w"] + 60, r["y"] + r["h"] + 50)); now = w.card(kind="note")["screen"]
     check("a corner resizes it", now["w"] > r["w"] + 40 and now["h"] > r["h"] + 30 and abs(now["x"] - r["x"]) < 1, (r, now))
     keys("Delete")
@@ -168,8 +168,8 @@ def typing():
     c = w.card(); keys("shift+1"); time.sleep(0.6); w.click(*middle(w.card()), times=2); w.until("a double click edits the page", lambda st: st["active_artboard_id"] == c["id"], lambda st: st["active_artboard_id"]); time.sleep(0.8)
     r = w.ask("element_rect", card_id=c["id"], selector="h1"); box = r.get("rect") or r.get("screen") or r; at = box["x"] + box["w"] / 2, box["y"] + box["h"] / 2
     w.click(*at, times=2); w.until("a double click opens its text", lambda st: st["inline_editor"], lambda st: st["selected_element"])
-    keys("ctrl+a", "a", "ccedilla", "dead_tilde", "a", "o", "space", "dead_acute", "e"); st = w.state(); check("the dead keys of br-abnt2 give ação é", st["inline_editor"]["text"] == "ação é", st["inline_editor"])
-    keys("Multi_key", "o", "c", "dead_acute", "space", "dead_tilde", "n", "dead_circumflex", "E"); st = w.state(); check("Compose gives ©, and an accent alone or on a capital works", st["inline_editor"]["text"] == "ação é©'ñÊ", st["inline_editor"])
+    keys("ctrl+a", "a", "ccedilla", "dead_tilde", "a", "o", "space", "dead_acute", "e"); w.until("the dead keys of br-abnt2 give ação é", lambda st: st["inline_editor"]["text"] == "ação é", lambda st: st["inline_editor"])
+    keys("Multi_key", "o", "c", "dead_acute", "space", "dead_tilde", "n", "dead_circumflex", "E"); w.until("Compose gives ©, and an accent alone or on a capital works", lambda st: st["inline_editor"]["text"] == "ação é©'ñÊ", lambda st: st["inline_editor"])
     keys("BackSpace", "BackSpace", "BackSpace", "BackSpace"); w.picture("accents"); keys("ctrl+Return"); time.sleep(0.8)
     gone, came = changed(was, page.read_bytes()); check("the file has exactly that text", b">" + came + b"<" in page.read_bytes() and came.decode() == "ação é" or "ação é".encode() in came and len(came) < 40, (gone, came)); print("      ", gone, "->", came.decode())
     keys("ctrl+z"); time.sleep(0.8); check("Ctrl+Z puts back every byte", page.read_bytes() == was, changed(was, page.read_bytes()))
